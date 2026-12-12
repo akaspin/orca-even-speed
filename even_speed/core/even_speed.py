@@ -36,6 +36,15 @@ SLOWED = 0.95              # layer feedrate < 95% of the usual one = slowed by c
 FLOW_HEADROOM = 0.85       # wall flow peak above 85% of the filament's max = little margin (docs/rules.md)
 ACCEL_STEP = 500.0
 ACCEL_MIN = 1000.0
+DQDT_MAX = 300.0           # mm3/s2: outer wall flow change (acceleration x line section), ABS/ASA (docs/rules.md)
+RAMP_MAX = 20.0            # % of the outer wall length spent speeding up or slowing down
+LAYER_MARGIN = 1.3         # layer time kept this far above slow_down_layer_time (the slicer's estimate runs short)
+SPEED_MIN = 20.0
+FEATURE_SPEED = {"sparse infill": "sparse_infill_speed", "internal solid infill": "internal_solid_infill_speed",
+                 "top surface": "top_surface_speed", "bottom surface": "internal_solid_infill_speed",
+                 "gap infill": "gap_infill_speed", "bridge": "bridge_speed",
+                 "floating vertical shell": "inner_wall_speed"}
+JOINT_TOP = 300.0          # the highest wall speed the joint pick tries
 _NUM = re.compile(r"^-?\d*\.?\d+(?:e-?\d+)?%?$", re.I)
 _F = re.compile(r"\bF(-?\d*\.?\d+)")
 _CFG_LINE = re.compile(r"^; (\w+) = (.*)$")
@@ -48,6 +57,7 @@ SRC_COOL_WALLS = "docs/rules.md#cooling-walls: walls no faster than the cooling 
 SRC_OVERHANG = "docs/rules.md#overhang-speeds: the slicer uses the overhang speed instead of the wall speed even when it is faster"
 OVERHANG_KEYS = ("overhang_1_4_speed", "overhang_2_4_speed", "overhang_3_4_speed",
                  "overhang_4_4_speed", "overhang_totally_speed")
+SRC_JOINT = "docs/rules.md#speed-and-acceleration-together: the fastest wall speed and outer wall acceleration that keep the wall even, the flow change and the layer time in bounds"
 SRC_ACCEL_SLICE = "docs/rules.md#acceleration-from-the-slice: no more outer wall acceleration than the wall speed needs"
 
 
@@ -101,6 +111,16 @@ def _cv(vals) -> float:
         return 0.0
     m = statistics.fmean(vals)
     return statistics.pstdev(vals) / m * 100.0 if m > 0 else 0.0
+
+
+def _wcv(pairs) -> float:
+    """Spread by length: (value, length) pairs; the same wall cut into more pieces gives the same number."""
+    pairs = [(v, w) for v, w in pairs if w > 0]
+    tot = sum(w for _, w in pairs)
+    if not tot:
+        return 0.0
+    m = sum(v * w for v, w in pairs) / tot
+    return math.sqrt(sum(w * (v - m) ** 2 for v, w in pairs) / tot) / m * 100 if m else 0.0
 
 
 def _wquant(pairs, q: float) -> float:
@@ -218,7 +238,8 @@ def _bands(segs):
 
 
 def analyze(gcode: str, cfg: dict | None = None, kin: dict | None = None,
-            max_time_increase: float = 0.10, preset_rules: bool = True) -> dict:
+            max_time_increase: float = 0.10, preset_rules: bool = True,
+            dq_max: float = DQDT_MAX) -> dict:
     """preset_rules=False: the G-code as it is (equalize); the ABS cooling time is not assumed
     to be lowered to 5 s, so the cooling slowdown limits the wall speed for ABS too."""
     cfg = cfg if cfg is not None else parse_config(gcode)
@@ -263,6 +284,10 @@ def analyze(gcode: str, cfg: dict | None = None, kin: dict | None = None,
                               "dt_s": round(sum(
             _capped_time(s, v) - s.seg_time for ss in groups.values() for s in ss
             if s.v_peak > v or s.v_enter > v or s.v_exit > v), 1)}
+    if preset_rules and not edited and _abs_like(out["filaments"]):
+        js = _joint(groups, gs, kin, cfg, limits, dq_max)
+        if js:
+            out["walls_speed"] = js
     outer = [ss for (k, _), ss in groups.items() if k == "outer"]
     if outer:
         v = out.get("walls_speed", {}).get("speed") or max(s.v_target for ss in outer for s in ss)
@@ -271,6 +296,58 @@ def analyze(gcode: str, cfg: dict | None = None, kin: dict | None = None,
     lt = sorted(kin["layer_times"].values())
     out["layer_time"] = {"min": round(lt[0], 1) if lt else 0, "median": round(lt[len(lt) // 2], 1) if lt else 0}
     return out
+
+
+def _joint(groups, gs, kin, cfg, limits, dq_max):
+    """walls_speed for ABS/ASA: speed and outer wall acceleration picked together (_joint_for),
+    on the walls without the cooling slowdown (recommend lowers slow_down_layer_time to 5 s)."""
+    outer, inner, factor = [], [], {}
+    for (k, t), ss in groups.items():
+        g = gs[f"{k}/T{t}"]
+        segs, f = _unslow(ss, g["unslowed_speed"])
+        (outer if k == "outer" else inner).extend(segs)
+        for la, x in f.items():
+            factor[la] = max(factor.get(la, 1.0), x)
+    if not outer:
+        return None
+    outer.sort(key=lambda s: s.line)
+    inner.sort(key=lambda s: s.line)
+    # the rest of a slowed layer speeds up too: its lines back at their configured speed
+    # (cut by the filament's max volumetric speed), re-planned
+    lts = dict(kin["layer_times"])
+    wall = {}
+    for s in outer + inner:
+        wall[s.layer] = wall.get(s.layer, 0.0) + s.seg_time
+    rest = []
+    for s in kin["segments"]:
+        key = FEATURE_SPEED.get(s.feature.strip().lower())
+        if s.layer in factor and key and s.e > 0 and s.v_peak > 0 and s.flow > 0:
+            v_un = _num(cfg, key, s.tool) or s.v_target
+            mv = _num(cfg, "filament_max_volumetric_speed", s.tool)
+            if mv:
+                v_un = min(v_un, mv / (s.flow / s.v_peak))
+            rest.append((s, dataclasses.replace(s, v_target=max(s.v_target, v_un))))
+    if rest:
+        new = [n for _, n in rest]
+        for r in _runs(new):
+            gk.plan(r, cfg)
+        for old, n in rest:
+            lts[old.layer] += n.seg_time - old.seg_time
+    # as fast as the flow headroom allows, the wall speed may go above the current one
+    v_top = min([JOINT_TOP] + [FLOW_HEADROOM * g["max_vol"] / g["mm3_per_mm"]
+                               for g in gs.values() if g["max_vol"] and g["mm3_per_mm"]])
+    floor = LAYER_MARGIN * min(5.0, _num(cfg, "slow_down_layer_time") or 5.0)
+    j = _joint_for(outer, inner, lts, cfg, v_top, dq_max, floor)
+    if not j:
+        return None
+    base = sum(s.seg_time for s in outer + inner)
+    rest = sum(lts.get(la, 0.0) for la in wall) - sum(wall.values())
+    rest0 = sum(kin["layer_times"].get(la, 0.0) for la in wall) - sum(wall.values())
+    j["dt_s"] = round(j.pop("wall_s") - base + rest - rest0, 1)
+    j["limits"] = {"joint": j["speed"]}
+    j["v_top"] = round(v_top, 1)
+    j["layer_floor_s"] = floor
+    return j
 
 
 # ---------------------------------------------------------------- recommend
@@ -322,10 +399,16 @@ def recommend(a: dict, cfg: dict) -> list[dict]:
             why.append(f"the cooling slowdown takes the outer wall to {g['slowed_to']:g} mm/s on "
                        f"{g['layers_slowed']} layers (unslowed {g['unslowed_speed']:g})")
             src.append(SRC_COOL_WALLS)
-        why = "; ".join(why) + f"; one speed for both walls; time +{ws['dt_s'] / 60:.0f} min"
+        if "joint" in lim:
+            why.append(f"with the outer wall acceleration {ws['accel']:g} mm/s2 (flow change "
+                       f"{ws['dqdt']:g} of {ws['dq_max']:g} mm3/s2) the fastest speed that keeps the outer wall "
+                       f"even: spread {ws['cv']:g}% (goal {ws['cv_goal']:g}%), {ws['ramp']:g}% of it speeding up "
+                       f"or slowing down, no layer under {ws['layer_floor_s']:g} s")
+            src.append(SRC_JOINT)
+        why = "; ".join(why) + f"; one speed for both walls; time of the walls and the cooling slowdown {ws['dt_s'] / 60:+.1f} min"
         for key in ("outer_wall_speed", "inner_wall_speed"):
             old = _num(cfg, key)
-            if old is not None and old > v:
+            if old is not None and (old > v or "joint" in lim):
                 add(key, "process", old, v, why, " | ".join(src))
         if (_num(cfg, "enable_overhang_speed") or 0) > 0:
             for key in OVERHANG_KEYS:
@@ -353,7 +436,13 @@ def recommend(a: dict, cfg: dict) -> list[dict]:
         if da is not None and da > 4000:
             add("default_acceleration", "process", da, 4000, "above the ABS range 3000-4000", SRC_ACCEL)
         oa = _num(cfg, "outer_wall_acceleration")
-        if oa is not None and oa > 2500:
+        if ws and ws.get("accel"):
+            if oa is not None:
+                add("outer_wall_acceleration", "process", oa, ws["accel"],
+                    f"picked with the wall speed {ws['speed']:g} mm/s: the highest acceleration at which the "
+                    f"outer wall flow changes no faster than {ws['dq_max']:g} mm3/s2 "
+                    f"(section {ws['mm3_per_mm']:g} mm3/mm); higher = shorter speed-ups, more even wall", SRC_JOINT)
+        elif oa is not None and oa > 2500:
             add("outer_wall_acceleration", "process", oa, 2500, "above the range 2000-2500", SRC_ACCEL)
         elif oa is not None and 0 < oa < 2000:
             add("outer_wall_acceleration", "process", oa, 2000, "below 2000 it only costs time, no quality gain", SRC_ACCEL)
@@ -371,13 +460,8 @@ def recommend(a: dict, cfg: dict) -> list[dict]:
     return recs
 
 
-def _accel_for(segs, v, cfg, budget_s):
-    """The lowest outer wall acceleration (steps of 500 from 1000) at which the wall, capped at v,
-    is as even as at the current one (spread within +1 point) and the time grows within budget_s.
-    "As even": the spread stays within +2 points of the current one. Suggested
-    only when it saves at least two steps. The planner is re-run on the wall runs alone (their
-    joins to other lines are not planned): an estimate."""
-    cur = statistics.median(s.accel for s in segs)
+def _runs(segs):
+    """Continuous pieces of a wall: consecutive segments on one layer, each starting where the last ended."""
     runs, run = [], []
     for s in segs:
         if run and (s.layer != run[-1].layer or abs(s.x0 - run[-1].x) > 1e-3 or abs(s.y0 - run[-1].y) > 1e-3):
@@ -386,6 +470,100 @@ def _accel_for(segs, v, cfg, budget_s):
         run.append(s)
     if run:
         runs.append(run)
+    return runs
+
+
+def _unslow(segs, unslowed):
+    """The wall free to run at any wall speed: its usual pieces get no set feedrate of their own
+    (the wall speed being tried caps them); the pieces the slicer slows on purpose keep theirs,
+    back up by the cooling factor on a layer the cooling slowed. Returns (segs, {layer: factor}),
+    factor = unslowed / the layer's usual feedrate on the slowed layers."""
+    ref = _layer_ref(segs)
+    k = {la: unslowed / r for la, r in ref.items() if r and r < SLOWED * unslowed}
+    out = []
+    for s in segs:
+        if s.v_target >= SLOWED * ref[s.layer]:
+            out.append(dataclasses.replace(s, v_target=1e9))
+        elif s.layer in k:
+            out.append(dataclasses.replace(s, v_target=s.v_target * k[s.layer]))
+        else:
+            out.append(s)
+    return out, k
+
+
+def _joint_for(outer, inner, layer_times, cfg, v_top, dq_max, layer_floor):
+    """Wall speed and outer wall acceleration together (ABS/ASA). Acceleration: the highest one
+    at which the outer wall flow changes no faster than dq_max (acceleration x line section),
+    steps of 500. Speed: the highest one, steps of 5, at which, at that acceleration, the outer
+    wall stays even (speed spread within CV_GOAL or 1 point above what the geometry gives at the
+    lowest speed), spends at most RAMP_MAX % of its length speeding up and slowing down, and no
+    layer gets shorter than layer_floor seconds that was not already shorter at the lowest speed.
+    outer / inner: wall segments without the cooling slowdown (_unslow). The planner is re-run on
+    the wall runs alone: an estimate, checked against real slices (docs/rules.md)."""
+    xs = _mm3_per_mm(outer)
+    if not xs:
+        return None
+    a_top = min(_num(cfg, "machine_max_acceleration_extruding") or 10000.0, 10000.0)
+    a = max(ACCEL_MIN, min(a_top, math.floor(dq_max / xs / ACCEL_STEP) * ACCEL_STEP))
+    ro, ri = _runs(outer), _runs(inner)
+    a_in = _num(cfg, "inner_wall_acceleration") or _num(cfg, "default_acceleration") or a
+    wall_base: dict = {}
+    for s in outer + inner:
+        wall_base[s.layer] = wall_base.get(s.layer, 0.0) + s.seg_time
+    memo: dict = {}
+
+    def sim(v):
+        if v in memo:
+            return memo[v]
+        lt = {la: 0.0 for la in wall_base}
+        o_new, ramp, length = [], 0.0, 0.0
+        for runs, acc, is_outer in ((ro, a, True), (ri, a_in, False)):
+            for r in runs:
+                c = [dataclasses.replace(s, v_target=min(s.v_target, v), accel=acc) for s in r]
+                gk.plan(c, cfg)
+                for x in c:
+                    lt[x.layer] += x.seg_time
+                    if is_outer:
+                        o_new.append(x)
+                        ramp += min(x.length, (2 * x.v_peak ** 2 - x.v_enter ** 2 - x.v_exit ** 2) / (2 * acc))
+                        length += x.length
+        m = {"cv": _wcv((x.v_peak, x.length) for x in _steady(o_new)), "ramp": ramp / length * 100 if length else 0.0,
+             "wall_s": sum(lt.values()), "lt": lt}
+        memo[v] = m
+        return m
+
+    lo = sim(SPEED_MIN)
+    cv_goal = max(CV_GOAL, lo["cv"] + 1.0)
+    rest = {la: layer_times.get(la, 0.0) - t for la, t in wall_base.items()}
+    short0 = {la for la, t in lo["lt"].items() if rest[la] + t < layer_floor}
+
+    def ok(v):
+        m = sim(v)
+        return (m["cv"] <= cv_goal and m["ramp"] <= RAMP_MAX
+                and not any(rest[la] + t < layer_floor for la, t in m["lt"].items() if la not in short0))
+
+    cands = [SPEED_MIN + 5 * k for k in range(int((v_top - SPEED_MIN) // 5) + 1)]
+    i, j, best = 0, len(cands) - 1, SPEED_MIN
+    while i <= j:                         # faster = less even, more ramping, shorter layers
+        mid = (i + j) // 2
+        if ok(cands[mid]):
+            best, i = cands[mid], mid + 1
+        else:
+            j = mid - 1
+    m = sim(best)
+    return {"speed": best, "accel": a, "cv": round(m["cv"], 1), "cv_goal": round(cv_goal, 1),
+            "ramp": round(m["ramp"], 1), "dqdt": round(a * xs), "dq_max": dq_max,
+            "mm3_per_mm": round(xs, 4), "wall_s": m["wall_s"]}
+
+
+def _accel_for(segs, v, cfg, budget_s):
+    """The lowest outer wall acceleration (steps of 500 from 1000) at which the wall, capped at v,
+    is as even as at the current one (spread within +1 point) and the time grows within budget_s.
+    "As even": the spread stays within +2 points of the current one. Suggested
+    only when it saves at least two steps. The planner is re-run on the wall runs alone (their
+    joins to other lines are not planned): an estimate."""
+    cur = statistics.median(s.accel for s in segs)
+    runs = _runs(segs)
 
     def sim(acc):
         vp, t = [], 0.0

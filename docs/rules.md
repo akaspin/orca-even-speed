@@ -117,10 +117,58 @@ acceleration means the flow in the nozzle changes more slowly when the head spee
 slows down. It is suggested only when it saves at least 1000 mm/s². The model plans the wall
 lines without their joins to other lines, so the result is an estimate.
 
+## Speed and acceleration together (ABS, ASA) {#speed-and-acceleration-together}
+
+The wall speed, the outer wall acceleration and the flow are tied together:
+
+- **Flow = speed × line section.** The section of a wall line is fixed, so the flow follows the
+  speed: wherever the speed drops at a corner or a wave, the flow drops with it.
+- **Acceleration sets how fast the flow changes:** acceleration × section, mm³/s². A lower
+  acceleration changes the feed more gently, but the speed-up and slow-down stretches get
+  longer (speed² / 2 × acceleration), and on a wavy wall the speed never settles.
+- **Speed sets the layer time.** A layer shorter than `slow_down_layer_time` gets stretched by
+  the slicer, which slows everything on it, and the wall changes speed with height again.
+
+So for ABS and ASA the two are picked together, by re-running the motion model on the walls of
+the slice:
+
+1. Acceleration: the highest one, in steps of 500, at which the outer wall flow changes no
+   faster than the limit (setting "Max flow change", default 300 mm³/s²). For a 0.4 mm nozzle,
+   0.2 mm layer (section 0.0716 mm³/mm) that is 4000 mm/s².
+2. Speed: the highest one, in steps of 5, at which, at that acceleration:
+   - the outer wall stays even: speed spread by length within 12 % (or 1 point above what the
+     geometry gives at 20 mm/s);
+   - at most 20 % of the outer wall length is spent speeding up or slowing down;
+   - no layer gets shorter than 1.3 × 5 s = 6.5 s by the motion model, except layers that are
+     that short at any speed. The slicer's own layer time runs about
+     20 % shorter than the model's: on the 30 mm cube Bambu Studio started slowing layers at
+     a model time of 6.2 s.
+   - the flow peak stays under 85 % of the filament's max (the upper bound of the search).
+
+The wall speed may go up as well as down. Spread by length, not by piece: the same wall cut
+into more pieces gives the same number, so the pick does not depend on how the slicer split
+the lines.
+
+Measured on two ABS parts (H2D, 0.20mm Standard, Bambu ABS), checked by slicing in Bambu Studio:
+
+| Part | Stock | Picked | Real slice at the pick |
+|---|---|---|---|
+| 30 mm cube, Ø14 hole | 200 / 5000, 34.0 min, 148 of 149 layers slowed | 1st pass 60 / 4000 (24.3 min, 0 slowed), 2nd pass 70 / 4000 | 70 / 4000: 22.8 min, 0 slowed, 5 % ramping |
+| 78 mm oval with a wave | 200 / 5000, 30.0 min, spread 32 % | 55 / 4000 from any slice | 33.2 min, spread by length 6 %, 17 % ramping, 0 slowed |
+
+The first pass works from a slice slowed by cooling and guesses the unslowed layer time from
+the configured line speeds; it lands below the threshold. Slicing again with the suggested
+settings and running the plugin once more moves the speed up to where it settles (the cube:
+200 → 60 → 70 → 70).
+
+What the slice cannot tell: how fast a change of flow the filament takes on this printer without
+a mark on the wall. The H2D calibrates pressure advance itself; the G-code carries 0.02 for every
+filament. 300 mm³/s² is a starting point, not a measurement: a test print settles it.
+
 ## Accelerations for ABS {#abs-accelerations}
 
 - `default_acceleration` 3000–4000 (H2D Standard: 8000). It covers most moves in the G-code,
   so it matters more than the outer wall value.
-- `outer_wall_acceleration` 2000–2500 (H2D Standard: 5000; Bambu's Balanced Strength: 2000).
-  Below 2000 it only costs time: input shaping already removes ringing.
+- `outer_wall_acceleration`: picked with the wall speed (see above). The fixed range 2000–2500
+  (H2D Standard: 5000; Bambu's Balanced Strength: 2000) is used only when the pick cannot run.
 - `inner_wall_acceleration` not 0: 0 means "same as the default".

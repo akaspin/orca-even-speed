@@ -65,7 +65,8 @@ def _core():
 
 _DEFAULTS = {"equalize": True,            # cap the wall feedrate in the G-code
              "walls": "outer,inner",      # "outer" or "outer,inner"
-             "max_time_increase": 10.0}   # %, budget for the slowdown
+             "max_time_increase": 10.0,   # %, budget for the slowdown
+             "max_flow_change": 300.0}    # mm3/s2, ABS/ASA: outer wall acceleration x line section
 _LAST = {}                                # last analysis in this session (also on disk)
 
 
@@ -114,6 +115,9 @@ _CONFIG_UI = """
 <div class="row"><label for="max_time_increase">Max extra print time</label>
   <span><input type="number" id="max_time_increase" min="0" max="100" step="1"><span class="unit">%</span></span>
   <span class="hint">how much print time the slowdown may cost</span></div>
+<div class="row"><label for="max_flow_change">Max flow change (ABS/ASA)</label>
+  <span><input type="number" id="max_flow_change" min="50" max="2000" step="10"><span class="unit">mm³/s²</span></span>
+  <span class="hint">how fast the outer wall flow may change; sets the outer wall acceleration the settings suggest</span></div>
 <div class="bar">
   <button id="restore">Restore defaults</button>
   <button id="save" class="main" disabled>Save</button>
@@ -124,8 +128,10 @@ _CONFIG_UI = """
   var saved = {};
   function read() {
     var t = parseFloat($("max_time_increase").value);
+    var q = parseFloat($("max_flow_change").value);
     return { equalize: $("equalize").checked, walls: $("walls").value,
-             max_time_increase: isFinite(t) && t >= 0 ? t : DEF.max_time_increase };
+             max_time_increase: isFinite(t) && t >= 0 ? t : DEF.max_time_increase,
+             max_flow_change: isFinite(q) && q > 0 ? q : DEF.max_flow_change };
   }
   function dirty() { return JSON.stringify(read()) !== JSON.stringify(saved); }
   function refresh() {
@@ -134,6 +140,7 @@ _CONFIG_UI = """
     $("equalize").disabled = ro;
     $("walls").disabled = ro || !$("equalize").checked;
     $("max_time_increase").disabled = ro || !$("equalize").checked;
+    $("max_flow_change").disabled = ro;
     $("save").disabled = ro || !dirty();
     $("restore").disabled = ro || (ctx.scope === "preset" && !ctx.hasPresetOverride);
   }
@@ -142,10 +149,11 @@ _CONFIG_UI = """
     $("equalize").checked = c.equalize !== false;
     $("walls").value = c.walls === "outer,inner" ? "outer,inner" : "outer";
     $("max_time_increase").value = c.max_time_increase;
+    $("max_flow_change").value = c.max_flow_change;
     saved = read();
     refresh();
   }
-  ["equalize", "walls", "max_time_increase"].forEach(function (k) {
+  ["equalize", "walls", "max_time_increase", "max_flow_change"].forEach(function (k) {
     $(k).addEventListener("input", refresh);
     $(k).addEventListener("change", refresh);
   });
@@ -190,7 +198,8 @@ class EvenSpeed(orca.slicing.SlicingPipelineCapabilityBase):
         gc = es.parse_config(gcode)
         kin = es.gk.compute_kinematics(gcode, gc)
         budget = max(0.0, float(cfg["max_time_increase"])) / 100.0
-        an = es.analyze(gcode, gc, kin, max_time_increase=budget)
+        dq = float(cfg.get("max_flow_change") or _DEFAULTS["max_flow_change"])
+        an = es.analyze(gcode, gc, kin, max_time_increase=budget, dq_max=dq)
         recs = es.recommend(an, gc)
         last = {"time": time.strftime("%H:%M"), "output": ctx.output_name or "",
                 "analysis": an, "recommendations": recs, "applied": None}

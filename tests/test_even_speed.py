@@ -154,7 +154,7 @@ def test_recommend_abs_only_and_values():
     cfg = es.parse_config(g)
     recs = {r["key"]: r for r in es.recommend(es.analyze(g, cfg), cfg)}
     assert recs["default_acceleration"]["value"] == "4000,4000"
-    assert recs["outer_wall_acceleration"]["new"] == "2500"
+    assert "speed-and-acceleration-together" in recs["outer_wall_acceleration"]["source"]
     assert recs["inner_wall_acceleration"]["scope"] == "process"
     assert all(r["source"] for r in recs.values())
     g = make_gcode("PLA")
@@ -216,3 +216,35 @@ def test_equalize_evens_cooling_slowdown_by_height():
     segs = gk.compute_kinematics(out, es.parse_config(out))["segments"]
     fs = {round(s.v_target) for s in segs if s.e > 0 and s.feature.strip() == "Outer wall" and s.layer > 1}
     assert max(fs) <= 50
+
+
+def test_abs_speed_and_acceleration_picked_together():
+    g = make_gcode("ABS", layers=6)
+    cfg = es.parse_config(g)
+    a = es.analyze(g, cfg)
+    ws = a["walls_speed"]
+    xs = ws["mm3_per_mm"]
+    assert ws["accel"] % es.ACCEL_STEP == 0 and ws["accel"] * xs <= es.DQDT_MAX
+    assert (ws["accel"] + es.ACCEL_STEP) * xs > es.DQDT_MAX        # the highest one under the limit
+    assert ws["ramp"] <= es.RAMP_MAX and ws["cv"] <= ws["cv_goal"]
+    recs = {r["key"]: r for r in es.recommend(a, cfg)}
+    assert recs["outer_wall_acceleration"]["new"] == f"{ws['accel']:g}"
+    assert recs["outer_wall_speed"]["new"] == recs["inner_wall_speed"]["new"] == f"{ws['speed']:g}"
+    # a tighter flow-change limit: lower acceleration, so no faster walls
+    b = es.analyze(g, cfg, dq_max=150.0)["walls_speed"]
+    assert b["accel"] < ws["accel"] and b["speed"] <= ws["speed"]
+
+
+def test_abs_joint_keeps_layers_above_cooling_time():
+    g = make_gcode("ABS", layers=6)
+    cfg = es.parse_config(g)
+    ws = es.analyze(g, cfg)["walls_speed"]
+    assert ws["layer_floor_s"] == es.LAYER_MARGIN * 5
+    # tiny synthetic layers are short at any speed: they do not drag the speed to the minimum
+    assert ws["speed"] > es.SPEED_MIN
+
+
+def test_wcv_ignores_how_the_wall_is_cut():
+    whole = [(100.0, 10.0), (50.0, 10.0)]
+    cut = [(100.0, 1.0)] * 10 + [(50.0, 10.0)]
+    assert abs(es._wcv(whole) - es._wcv(cut)) < 1e-9

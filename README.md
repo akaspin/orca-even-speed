@@ -47,11 +47,18 @@ It brings the overhang speeds down to the wall speed: the slicer uses them in pl
 wall speed, even when they are faster. For the outer wall acceleration it suggests the lowest one that keeps the wall as even, found
 by re-running the motion model on the slice.
 
-ABS and ASA get the measured ranges instead:
+ABS and ASA get the wall speed and the outer wall acceleration picked together: the highest
+acceleration at which the wall flow changes no faster than the "Max flow change" setting
+(300 mm³/s² by default), and the highest speed at which, at that acceleration, the wall stays
+even, does not spend more than a fifth of its length speeding up and slowing down, and no layer
+gets short enough for the cooling slowdown. The speed may go up. Plus the measured ranges:
 
 - `slow_down_layer_time` 5 s, so that only tiny layers are slowed down;
 - `fan_max_speed` = `fan_min_speed`, so the fan does not change with height;
-- accelerations: default 3000-4000, outer wall 2000-2500, inner wall not 0.
+- accelerations: default 3000-4000, inner wall not 0.
+
+Slice again with the suggested settings and run it once more: the second pass works from a slice
+without the cooling slowdown and settles the speed.
 
 Each rule and the measurements behind it are in [docs/rules.md](docs/rules.md). Apply writes the
 ticked rows into the process and filament presets and leaves them unsaved: save them yourself
@@ -87,6 +94,7 @@ Plugins -> even_speed -> Config, or Configure in the process's Plugin Configurat
 | Even out the speed | on | edit the G-code; off = analysis only |
 | Walls | outer | outer, or outer and inner |
 | Max extra print time | 10 % | how much time the slowdown may cost |
+| Max flow change (ABS/ASA) | 300 mm³/s² | how fast the outer wall flow may change; sets the suggested outer wall acceleration |
 
 ## Tests
 
