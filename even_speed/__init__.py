@@ -110,7 +110,8 @@ _CONFIG_UI = """
   input[type=number] { width: 64px; }
   input:disabled, select:disabled { opacity: .5; }
   .row > span:nth-child(2) { white-space: nowrap; }
-  .checks label { font-weight: 400; margin-right: 10px; }
+  .row > span.checks { white-space: normal; display: flex; flex-direction: column; gap: 3px; }
+  .checks label { font-weight: 400; }
   .unit { margin-left: 4px; color: var(--orca-muted, #888); }
   .bar { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
   button { font: inherit; padding: 6px 18px; border-radius: 4px; border: 1px solid var(--orca-border, #ccc);
@@ -126,7 +127,7 @@ _CONFIG_UI = """
   <span class="hint">cooling: the layer time for the slowdown and the fan; an unticked part stays as sliced</span></div>
 <div class="row"><label for="max_time_increase">Max extra print time</label>
   <span><input type="number" id="max_time_increase" min="0" max="100" step="1"><span class="unit">%</span></span>
-  <span class="hint">checked on the result; over it, the walls go faster</span></div>
+  <span class="hint">checked on the result; over it: faster walls, then accelerations as sliced, otherwise nothing is applied</span></div>
 <div class="row"><label for="cv_goal">Speed spread goal</label>
   <span><input type="number" id="cv_goal" min="1" max="50" step="1"><span class="unit">%</span></span>
   <span class="hint">how even the outer wall speed must be; lower = more even and slower</span></div>
