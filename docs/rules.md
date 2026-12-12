@@ -140,7 +140,11 @@ the slice:
      geometry gives at 20 mm/s);
    - at most 20 % of the outer wall length is spent speeding up or slowing down;
    - no layer gets shorter than 1.3 × 5 s = 6.5 s by the motion model, except layers that are
-     that short at any speed. The slicer's own layer time runs about
+     that short at any speed. A layer the cooling slowdown already stretched counts with its
+     other lines back at their configured speed, also when its walls kept theirs (the outer wall
+     exempt from the slowdown, `dont_slow_down_outer_wall`): otherwise marker dots on top of a
+     cube, slowed to the minimum speed in every other line, held its walls at 20 mm/s. The
+     slicer's own layer time runs about
      20 % shorter than the model's: on the 30 mm cube Bambu Studio started slowing layers at
      a model time of 6.2 s.
    - the flow peak stays under 85 % of the filament's max (the upper bound of the search).
@@ -169,6 +173,19 @@ every part (spread by length, the slicer's own slowdowns left out):
 | 100 mm rounded body | 200 / 5000, 27.1 min, 22 % | 110 / 4000 | 29.0 min | 8.2 / 7.8 % |
 | 84×126 mm thin grid plate, 4 mm | 200 / 5000, 11.6 min, 12 % | 175 / 4000 | 13.2 min | 11.9 / 11.9 % |
 | 92 mm spool adapter, 60 mm tall | 200 / 5000, 80.3 min, 13 % | 100 / 4000 | 95.4 min | 11.4 / 11.4 % |
+
+The same parts in OrcaSlicer 2.5.3 (filament with `dont_slow_down_outer_wall` on), first pass
+from the stock slice, spread by length predicted at the pick and measured in the second-pass slice:
+
+| Part | Stock spread | Pick | Predicted / real | Time |
+|---|---|---|---|---|
+| 30 mm cube, Ø14 hole | 26.3 % | 75 / 4000 | 0.0 / 0.0 % | 23.2 min |
+| same cube with marker dots on top | 1.6 % | 65 / 4000 | 0.4 / 0.3 % | 22.2 min |
+| 48 mm brake bleed spacer | 20.7 % | 45 / 4000 | 2.1 / 1.4 % | 17.3 min |
+| 15 mm PTFE tube holder | 24.4 % | 55 / 4000 | 3.8 / 2.5 % | 3.2 min |
+| 84×126 mm thin grid plate | 7.9 % | 210 / 4000 | 9.0 / 8.6 % | 11.0 min |
+| 100 mm rounded body | 17.5 % | 130 / 4000 | 8.7 / 7.5 % | 25.2 min |
+| 92 mm spool adapter | 15.7 % | 110 / 4000 | 6.2 / 5.5 % | 89.7 min |
 
 Every part settles by the second pass, with no layer slowed for cooling. The time goes down where
 the stock slice was slowed for cooling and up where the walls had to slow down to stay even

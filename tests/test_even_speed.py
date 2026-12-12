@@ -291,3 +291,36 @@ def test_preset_value_writes_only_the_parts_nozzle():
     assert es.preset_value(cur, "65") == ",".join(["65"] * 7)          # no variant list: all
     fv = es.preset_list('"Direct Drive Standard";"Direct Drive High Flow";"Direct Drive E3D High Flow"')
     assert es.preset_value("12,12,12", "5", fv, {"Direct Drive Standard"}) == "5,12,12"
+
+
+def _dots_gcode(sdl=5, top_len=100):
+    """make_gcode plus two tiny top layers (a 10 mm square of outer wall at full speed, the outer
+    wall exempt from the cooling slowdown) whose top surface the slicer slowed to 20 mm/s to
+    stretch the layer: marker dots on top of a part."""
+    g = make_gcode("ABS", layers=6)
+    body, cfg = g.split("; CONFIG_BLOCK_START")
+    for L in (6, 7):
+        z = 0.2 * (L + 1)
+        sq = ["; FEATURE: Outer wall", "G1 X50 Y50 F12000"]
+        for x, y in ((60, 50), (60, 60), (50, 60), (50, 50)):
+            sq.append("G1 X%d Y%d E0.5" % (x, y))
+        body += "\n".join(["; CHANGE_LAYER", "G1 Z%.2f F600" % z] + sq +
+                          ["; FEATURE: Top surface", "G1 X51 Y51 F1200",
+                           "G1 X%.1f Y51 E%.3f" % (51 + top_len, top_len * 0.03)]) + "\n"
+    cfg = cfg.replace("; slow_down_layer_time = 12,12", f"; slow_down_layer_time = {sdl},{sdl}")
+    return body + "; CONFIG_BLOCK_START" + cfg.replace("; CONFIG_BLOCK_END", "; top_surface_speed = 200,200\n; CONFIG_BLOCK_END")
+
+
+def test_layers_stretched_without_slowing_the_walls_do_not_hold_them_down():
+    # the 30 mm cube with marker dots on top (Orca, dont_slow_down_outer_wall = 1): the dot layers
+    # are stretched for cooling in their other lines and stay short at any wall speed once those
+    # lines run unslowed; their stretched time is not the layer's own, so they must not drag the
+    # wall speed down
+    sdl = 5
+    g = _dots_gcode(sdl)
+    cfg = es.parse_config(g)
+    kin = es.gk.compute_kinematics(g, cfg)
+    top = max(kin["layer_times"])
+    assert sdl < kin["layer_times"][top] < es.COOL_BAND * sdl      # stretched to near the threshold
+    ws = es.analyze(g, cfg, kin)["walls_speed"]
+    assert ws["speed"] >= 100                                       # the code before: 40

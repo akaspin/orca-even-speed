@@ -419,6 +419,24 @@ def _joint(groups, gs, paces, kin, cfg, limits, dq_max):
         return None
     outer.sort(key=lambda s: s.line)
     inner.sort(key=lambda s: s.line)
+    # a layer the cooling slowdown stretched while the walls kept their speed (the outer wall
+    # exempt, dont_slow_down_outer_wall / no_slow_down_for_cooling_on_outwalls, or no inner
+    # wall on it): its other lines run below their configured speed and its time sits near
+    # slow_down_layer_time. Without this its stretched time counts as the layer's own and the
+    # layer floor below holds the walls down for nothing (marker dots on top of the 30 mm cube).
+    sdl = (_num(cfg, "slow_down_layer_time") or 0.0) if (_num(cfg, "slow_down_for_layer_cooling", 0, 1) or 0) else 0.0
+    if sdl:
+        for s in kin["segments"]:
+            key = FEATURE_SPEED.get(s.feature.strip().lower())
+            if (s.layer in factor or not key or s.e <= 0 or s.v_peak <= 0 or s.flow <= 0
+                    or kin["layer_times"].get(s.layer, 1e9) > COOL_BAND * sdl):
+                continue
+            v_un = _num(cfg, key) or 0.0
+            mv = _num(cfg, "filament_max_volumetric_speed", s.tool)
+            if mv:
+                v_un = min(v_un, mv / (s.flow / s.v_peak))
+            if v_un and s.v_target < SLOWED * v_un:
+                factor[s.layer] = 1.0
     # the rest of a slowed layer speeds up too: its lines back at their configured speed
     # (cut by the filament's max volumetric speed), re-planned
     lts = dict(kin["layer_times"])
