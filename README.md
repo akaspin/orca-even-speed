@@ -42,8 +42,16 @@ Geometry, extrusion, travel, retraction and wipes stay as they are. A line
 `; even_speed_settled: ...` at the top of the G-code lists the applied values, the config block
 at the end carries them, and the print time in the header and the progress lines is updated.
 On Bambu printers OrcaSlicer re-reads the edited file, so the Actual Speed and Actual Flow views
-show the result. Mode "cap the walls" is the older, gentler option: it only lowers the wall
-feedrate to the reachable one and leaves the cooling slowdown, accelerations and fan alone.
+show the result.
+
+The time limit is checked on the result: if the applied settings make the print longer than the
+limit allows, the wall speed goes up in steps of 5 mm/s until it fits; if no wall speed fits, the
+accelerations stay as sliced and the walls are tried again; if that does not fit either, the
+G-code stays as sliced and the summary says how much time the settings would add.
+
+The cooling slowdown sets the wall speed only when its layers hold at least a quarter of the wall
+length. A few short layers (a thin tip, marker dots on a cube) are slowed by Orca as usual and do
+not pull the whole wall down to their speed.
 
 **Optimize settings**, a button: Plugins -> even_speed -> the run icon on the Optimize settings
 row. It takes the analysis of the last slice and lists preset changes: setting, old and new
@@ -108,11 +116,19 @@ Plugins -> even_speed -> Config, or Configure in the process's Plugin Configurat
 
 | Setting | Default | Meaning |
 |---|---|---|
-| Even out the speed | on | edit the G-code; off = analysis only |
-| How | apply the settings | apply the settings: the suggested wall speed, accelerations and cooling, as if sliced with them; cap the walls: only lower the wall feedrate |
-| Walls (cap) | outer and inner | for "cap the walls": outer, or outer and inner |
-| Max extra print time | 10 % | how much time the slowdown may cost |
-| Max flow change (ABS/ASA) | 300 mm³/s² | how fast the outer wall flow may change; sets the suggested outer wall acceleration |
+| Change the G-code | on | apply the settings to the G-code right after slicing; off = analysis and the button only |
+| What to change | all three | wall speed, accelerations, cooling (layer time for the slowdown and the fan); an unticked part stays as sliced and the button does not suggest it |
+| Max extra print time | 10 % | checked on the result; over it, faster walls, then accelerations as sliced, otherwise nothing is applied |
+| Speed spread goal | 12 % | how even the outer wall speed must be; lower = more even and slower |
+| Wall speed range | 20-300 mm/s | the walls never go slower or faster than this |
+| Min layer time | 0 = auto | `slow_down_layer_time`: auto = 5 s for ABS/ASA, the preset's own for other filaments; a number sets it for any filament |
+| Max flow change (ABS/ASA) | 300 mm³/s² | how fast the outer wall flow may change; sets the outer wall acceleration |
+| Cooling slowdown | as OrcaSlicer | how a short layer is stretched: as OrcaSlicer (its fastest lines capped at one speed), or hidden lines first (infill first, then surfaces and bridges, then inner walls, the outer wall last) |
+
+The defaults are what the rules in [docs/rules.md](docs/rules.md) were measured with; change them
+only for a reason. "Hidden lines first" is not something OrcaSlicer can slice: the G-code then
+differs from any slice, and the button still suggests the preset values (OrcaSlicer's own
+slowdown will apply when you slice with them).
 
 ## Tests
 

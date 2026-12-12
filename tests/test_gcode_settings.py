@@ -143,3 +143,110 @@ def test_settle_reaches_the_fixed_point_of_the_recommendations():
     assert es.recommend(es.analyze(out, cfg), cfg) == []
     again, rep2 = es.settle(out)
     assert not rep2["values"]
+
+
+# ---------------------------------------------------------------- the plugin's settings (Tune)
+def _abs_sliced():
+    cfg = dict(CFG, filament_type="ABS", slow_down_layer_time="5", inner_wall_speed="200")
+    return sliced(layers=8, cfg=cfg)[0]
+
+
+def test_plugin_defaults_are_the_core_defaults():
+    # the settings page's defaults must give exactly what settle() gives without a Tune
+    import ast
+    src = (REPO / "even_speed" / "__init__.py").read_text()
+    node = next(n for n in ast.parse(src).body if isinstance(n, ast.Assign)
+                and getattr(n.targets[0], "id", "") == "_DEFAULTS")
+    defaults = ast.literal_eval(node.value)
+    assert es.Tune.from_config(defaults) == es.Tune()
+    assert es.Tune.from_config({}) == es.Tune()
+    g = _abs_sliced()
+    assert es.settle(g)[0] == es.settle(g, tune=es.Tune.from_config(defaults))[0]
+
+
+def test_tune_from_config_survives_bad_values():
+    t = es.Tune.from_config({"cv_goal": "x", "speed_min": 80, "speed_max": 40, "max_time_increase": -5,
+                             "apply_accel": False, "cooling": "nonsense"})
+    assert t.cv_goal == es.CV_GOAL and t.speed_min == 80 and t.speed_max == 80
+    assert t.max_time_increase == 0.10 and t.apply == ("speed", "cooling") and t.cooling == "orca"
+
+
+def test_time_limit_checked_on_the_result():
+    g = _abs_sliced()
+    free = es.settle(g, tune=es.Tune(max_time_increase=0.5))[1]
+    assert free["time_after_s"] > free["time_before_s"] * 1.10        # the pick alone costs more than 10 %
+    out, rep = es.settle(g)
+    assert rep["time_after_s"] <= rep["time_before_s"] * 1.10
+    assert float(rep["values"]["outer_wall_speed"]) > float(free["values"]["outer_wall_speed"])
+    assert rep["time_limit"]["speed"] == float(rep["values"]["outer_wall_speed"])
+    assert "raised from" in {r["key"]: r for r in rep["recs"]}["outer_wall_speed"]["why"]
+
+
+def test_unreachable_time_limit_leaves_the_gcode():
+    g = _abs_sliced()
+    out, rep = es.settle(g, tune=es.Tune(max_time_increase=0.0))
+    assert out == g and not rep["values"] and rep["time_limit"]["applied"] is False
+    assert "nothing applied" in es.settle_summary(rep)
+
+
+def test_what_to_change_limits_the_keys():
+    g = _abs_sliced()
+    for apply in (("speed", "accel"), ("accel", "cooling"), ("cooling",)):
+        rep = es.settle(g, tune=es.Tune(apply=apply))[1]
+        assert {es._group_of(k) for k in rep.get("values", {})} <= set(apply)
+    out, rep = es.settle(g, tune=es.Tune(apply=("speed", "cooling")))
+    assert re.findall(r"^M204 S\d+", out, re.M) == re.findall(r"^M204 S\d+", g, re.M)   # accelerations as sliced
+
+
+def test_wall_speed_range():
+    g = _abs_sliced()
+    assert float(es.settle(g, tune=es.Tune(speed_max=60, max_time_increase=5))[1]["values"]["outer_wall_speed"]) <= 60
+    from test_even_speed import _dots_gcode
+    d = _dots_gcode(sdl=12)
+    assert float(es.settle(d, tune=es.Tune(speed_min=150, max_time_increase=5))[1]["values"]["outer_wall_speed"]) >= 150
+
+
+def test_min_layer_time_setting_goes_into_the_preset():
+    rep = es.settle(_abs_sliced(), tune=es.Tune(min_layer_time=8, max_time_increase=5))[1]
+    assert rep["values"]["slow_down_layer_time"] == "8"
+    assert {r["key"]: r for r in rep["recs"]}["slow_down_layer_time"]["old"] == "5"
+
+
+def test_recs_for_the_button_keep_the_sliced_values_as_old():
+    out, rep = es.settle(_abs_sliced())
+    cfg = es.parse_config(_abs_sliced())
+    for r in rep["recs"]:
+        assert float(r["old"]) == es._num(cfg, r["key"]) and str(r["new"]) == str(rep["values"][r["key"]])
+
+
+def _with_infill(cfg):
+    """Per layer: an outer square at its speed (exempt), an inner square and a 100 mm infill line
+    both capped by Orca at one feedrate so the layer takes slow_down_layer_time x 1.001."""
+    sdl = float(cfg["slow_down_layer_time"])
+    t_fixed = 4 * SIDE / float(cfg["outer_wall_speed"]) + 3 * 10.0 / 1000.0  # outer + travels, about
+    f_cap = math.floor(60 * 5 * SIDE / (sdl * 1.001 - t_fixed) + 0.5)
+    lines = ["G1 X0 Y0 F60000"]
+    for la in range(1, 5):
+        lines += ["; CHANGE_LAYER", f"G1 Z{0.2 * la:.2f} F600"]
+        if la == 1:
+            lines += ["M204 S500"] + _square(0, 3000, "Outer wall")
+            continue
+        lines += ["M106 S150", "M204 S5000", "G1 X0 Y0 F60000"] + _square(0, 12000, "Outer wall")
+        lines += ["M204 S8000", "G1 X10 Y0 F60000"] + _square(10, f_cap, "Inner wall")
+        lines += ["G1 X20 Y0 F60000", "; FEATURE: Sparse infill", f"G1 F{f_cap}", f"G1 X{20 + SIDE:g} Y0 E{E:.4f}"]
+        lines += ["G1 X0 Y0 F60000"]
+    cfg_block = ["; CONFIG_BLOCK_START"] + [f"; {k} = {v}" for k, v in cfg.items()] + ["; CONFIG_BLOCK_END"]
+    return "\n".join(lines + cfg_block) + "\n"
+
+
+def test_hidden_lines_slowed_before_the_walls():
+    cfg = dict(CFG, sparse_infill_speed="300")
+    g = _with_infill(cfg)
+    orca, _ = gs.apply(g, cfg, {"inner_wall_speed": "300"})
+    hid, _ = gs.apply(g, cfg, {"inner_wall_speed": "300"}, cooling="hidden_first")
+    wall_orca, wall_hid = layer_feeds(orca, "Inner wall"), layer_feeds(hid, "Inner wall")
+    inf_hid = layer_feeds(hid, "Sparse infill")
+    for la in (2, 3, 4):
+        assert wall_hid[la] > wall_orca[la]                     # the inner wall keeps more of its speed
+        assert inf_hid[la] < wall_hid[la]                       # the infill took the slowdown
+        assert abs(orca_layer_time(hid, la) - orca_layer_time(orca, la)) < 0.05 * orca_layer_time(orca, la)

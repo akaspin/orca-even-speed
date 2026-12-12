@@ -44,6 +44,16 @@ ACCEL_KEY = {"outer wall": "outer_wall_acceleration", "inner wall": "inner_wall_
              "top surface": "top_surface_acceleration", "bridge": "bridge_acceleration",
              "internal bridge": "bridge_acceleration"}
 PART_FAN = re.compile(r"^M106(?: P1)? S(\d+)")
+# cooling "hidden_first": the order in which a short layer's lines are slowed down
+HIDDEN = {"sparse infill", "internal solid infill", "internal bridge", "gap infill", "support"}
+INNER_WALLS = {"inner wall", "floating vertical shell"}
+OUTER_WALLS = {"outer wall", "overhang wall"}
+
+
+def tier(feature):
+    """0: lines nobody sees, 1: surfaces and bridges, 2: inner walls, 3: the outer wall."""
+    f = (feature or "").strip().lower()
+    return 0 if f in HIDDEN else 3 if f in OUTER_WALLS else 2 if f in INNER_WALLS else 1
 
 
 def _num(cfg, key, idx=0, default=None):
@@ -84,6 +94,72 @@ def speed_of(cfg, feature, xs=None, tool=0):
     if xs and mv:
         v = min(v, mv / xs)
     return v
+
+
+_OVERLAPS = (90, 75, 50, 25, 13, 0)        # GCode.cpp overhang_overlap_levels
+
+
+def _overhang_sections(cfg, ref, tool=0):
+    """Orca's dynamic overhang speed (GCode.cpp _extrude, ExtrusionProcessor::estimate_extrusion_quality):
+    (overhang distance in line widths, mm/s) from the wall speed `ref`; an overhang speed of 0
+    means the wall speed. None when overhang speeds are off."""
+    if not _num(cfg, "enable_overhang_speed", tool, 1):
+        return None
+
+    def level(key):
+        v = _num(cfg, key, tool) or 0.0
+        if _pct(cfg, key):
+            v = ref * v / 100.0
+        return ref if v < 0.5 else v
+
+    ov = [level(f"overhang_{i}_4_speed") for i in range(1, 5)]
+    last = ov[3] if _num(cfg, "slowdown_for_curled_perimeters", tool) else (_num(cfg, "bridge_speed", tool) or ref)
+    secs = sorted(zip((1.0 - o / 100.0 for o in _OVERLAPS), [ref] + ov + [last]), key=lambda x: (x[0], -x[1]))
+    return secs
+
+
+def overhang_speed(v_old, ref_old, ref_new, old, new, tool=0):
+    """The speed Orca gives a wall piece slowed for an overhang when the wall speed goes from ref_old
+    to ref_new: the overhang degree is read back from its old speed on the old curve, the new speed
+    taken at that degree on the new curve, rounded to 1 mm/s, never above ref_new. None: not such a
+    piece (the curve does not pass through v_old)."""
+    so, sn = _overhang_sections(old, ref_old, tool), _overhang_sections(new, ref_new, tool)
+    if not so or not sn:
+        return None
+    for (d0, v0), (d1, v1) in zip(so, so[1:]):
+        if v0 > v1 and v1 - 0.5 <= v_old <= v0 + 0.5 and d1 > d0:
+            d = d0 + (d1 - d0) * min(1.0, max(0.0, (v0 - v_old) / (v0 - v1)))
+            break
+    else:
+        return None
+    if d <= sn[0][0]:
+        v = ref_new
+    elif d >= sn[-1][0]:
+        v = sn[-1][1]
+    else:
+        i = 0
+        while d > sn[i + 1][0]:
+            i += 1
+        t = (d - sn[i][0]) / (sn[i + 1][0] - sn[i][0])
+        v = (1 - t) * sn[i][1] + t * sn[i + 1][1]
+    return min(float(round(v)), ref_new)
+
+
+def _new_feed(f, feature, xs, tool, old, new):
+    """The feedrate a line set (before the cooling slowdown) to f under `old` gets under `new`:
+    a line at its feature's speed goes to the new one; a wall piece slowed for an overhang
+    follows the overhang curve (Orca rounds its speed to whole mm/s, the cooling cap is not);
+    other slower pieces keep theirs, never above the new speed."""
+    so, sn = speed_of(old, feature, xs, tool), speed_of(new, feature, xs, tool)
+    if not so or not sn or abs(so - sn) < 1e-6:
+        return f
+    if abs(f - 60.0 * so) <= max(1.0, 0.01 * f):
+        return 60.0 * sn
+    if feature in ("outer wall", "inner wall") and f < 60.0 * so and abs(f / 60.0 - round(f / 60.0)) < 1e-6:
+        v = overhang_speed(f / 60.0, so, sn, old, new, tool)
+        if v is not None:
+            return 60.0 * v
+    return min(f, 60.0 * sn)
 
 
 def accel_of(cfg, feature, first_layer=False):
@@ -147,7 +223,8 @@ def _arc_len(x0, y0, x1, y1, i, j, cw):
 
 def parse(lines, area):
     """Feedrate units and the layer of each line. Layer n starts at its `; CHANGE_LAYER`
-    (0 = before the first one). Returns units, {layer: index of its first extruding unit}."""
+    (0 = before the first one); the machine end G-code belongs to no layer (-1): Orca's cooling
+    buffer never sees it. Returns units, {layer: index of its first extruding unit}."""
     units, cur = [], None
     feature, wipe, layer, tool = None, False, 0, 0
     x = y = z = 0.0
@@ -156,6 +233,8 @@ def parse(lines, area):
         if ln.startswith(";"):
             if ln.startswith("; CHANGE_LAYER"):
                 layer += 1
+            elif ln.startswith("; MACHINE_END_GCODE_START"):
+                layer = -1
             elif ln.startswith("; FEATURE:"):
                 feature = ln.split(":", 1)[1].strip().lower()
             elif ln.startswith("; WIPE_START"):
@@ -217,43 +296,62 @@ def _adjustable(u, cfg):
     return u.extrude and not (u.feature == "outer wall" and _num(cfg, "dont_slow_down_outer_wall", u.tool))
 
 
-def slow_down(units, cfg, target):
-    """Orca's non-proportional slowdown (CoolingBuffer.cpp extruder_range_slow_down_non_proportional):
-    cap the adjustable units at one feedrate so the layer takes `target` s, never below
-    slow_down_min_speed; units already slower keep theirs. Sets f_new."""
-    adj = [u for u in units if _adjustable(u, cfg)]
-    if not adj:
-        return
-    vmin = 60.0 * (_num(cfg, "slow_down_min_speed", adj[0].tool) or 0.0)
-    fixed = _layer_time([u for u in units if u not in adj])
+def _cap(units, group, vmin, target):
+    """Cap the units of group at one feedrate (never below vmin; slower ones keep theirs) so the
+    layer takes target s. Returns True when that is enough."""
+    group = [u for u in group if u.f_new > vmin]
+    if not group:
+        return _layer_time(units) >= target
+    ids = {id(u) for u in group}
+    fixed = _layer_time([u for u in units if id(u) not in ids])
 
     def total(cap):
-        return fixed + sum(u.time(min(u.f_new, max(cap, vmin)) if u.f_new > vmin else u.f_new) for u in adj)
+        return fixed + sum(u.time(min(u.f_new, cap)) for u in group)
 
     if total(vmin) <= target:             # even all at the minimum is not enough
-        cap = vmin
+        cap, enough = vmin, total(vmin) >= target
     else:
-        lo, hi = vmin, max(u.f_new for u in adj)
+        lo, hi = vmin, max(u.f_new for u in group)
         for _ in range(60):
             mid = (lo + hi) / 2
             if total(mid) > target:
                 lo = mid
             else:
                 hi = mid
-        cap = lo
-    for u in adj:
-        if u.f_new > vmin and u.f_new > cap:
-            u.f_new = math.floor(max(cap, vmin) + 0.5)
+        cap, enough = lo, True
+    for u in group:
+        if u.f_new > cap:
+            u.f_new = math.floor(cap + 0.5)
+    return enough
+
+
+def slow_down(units, cfg, target, mode="orca"):
+    """Stretch a short layer to `target` s. "orca": Orca's non-proportional slowdown
+    (CoolingBuffer.cpp extruder_range_slow_down_non_proportional): the adjustable units capped at
+    one feedrate, never below slow_down_min_speed. "hidden_first": the same cap, tier by tier -
+    infill first, then surfaces and bridges, then the inner walls, the outer wall last - so the
+    walls are slowed only when the rest cannot take up the time. Sets f_new."""
+    adj = [u for u in units if _adjustable(u, cfg)]
+    if not adj:
+        return
+    vmin = 60.0 * (_num(cfg, "slow_down_min_speed", adj[0].tool) or 0.0)
+    if mode != "hidden_first":
+        _cap(units, adj, vmin, target)
+        return
+    for k in range(4):
+        group = [u for u in adj if tier(u.feature) == k]
+        if group and _cap(units, group, vmin, target):
+            return
 
 
 def _cooling_on(cfg, tool):
     return bool(_num(cfg, "slow_down_for_layer_cooling", tool, 1)) and (_num(cfg, "slow_down_layer_time", tool) or 0) > 0
 
 
-def apply(gcode: str, old: dict, new: dict) -> tuple[str, dict]:
+def apply(gcode: str, old: dict, new: dict, cooling: str = "orca") -> tuple[str, dict]:
     """G-code sliced with config `old` (parse_config of its own config block), redone with the
-    values of `new` (same keys, only the changed ones needed: old merged with them). Returns
-    (gcode, report)."""
+    values of `new` (same keys, only the changed ones needed: old merged with them). cooling: how
+    short layers are stretched, see slow_down. Returns (gcode, report)."""
     new = {**old, **new}
     nl = "\r\n" if "\r\n" in gcode[:4096] else "\n"
     lines = gcode.splitlines()
@@ -302,33 +400,24 @@ def apply(gcode: str, old: dict, new: dict) -> tuple[str, dict]:
         tool = rep["layers"][la]["tool"]
         # 2. the new speeds: a path at its feature's old speed goes to the new one; a slower
         # piece (overhang, small perimeter) keeps its own, no faster than the new feature speed
+        # a wipe runs at the speed the end of its path was set to before the cooling slowdown
+        # (Orca writes it with the writer's speed, CoolingBuffer never slows _WIPE lines): it
+        # gets the new speed of that path, read the same way
         prev = None
         for u in live:
-            if u.wipe and prev is not None and abs(u.f - prev.f) <= 1.0:
-                u.f_new = prev.f_new      # role_based_wipe_speed: the wipe runs at the path's speed
+            if u.wipe and prev is not None:
+                u.f_new = _new_feed(u.f, prev.feature, prev.xs, prev.tool, old, new)
                 continue
             if not u.extrude:
                 continue
             prev = u
-            so, sn = speed_of(old, u.feature, u.xs, u.tool), speed_of(new, u.feature, u.xs, u.tool)
-            if not so or not sn or abs(so - sn) < 1e-6:
-                continue
-            if abs(u.f_new - 60.0 * so) <= max(1.0, 0.01 * u.f_new):
-                u.f_new = 60.0 * sn
-            else:
-                u.f_new = min(u.f_new, 60.0 * sn)
+            u.f_new = _new_feed(u.f_new, u.feature, u.xs, u.tool, old, new)
         # 3. the new slowdown, at Orca's measure of the layer time
         if _cooling_on(new, tool):
             sdl_n = _num(new, "slow_down_layer_time", tool)
             if _layer_time(live) * k < sdl_n * 1.001:
-                slow_down(live, new, sdl_n * 1.001 / k)
+                slow_down(live, new, sdl_n * 1.001 / k, cooling)
                 rep["slowed_after"] += 1
-                prev = None
-                for u in live:            # wipes follow their path again
-                    if u.extrude:
-                        prev = u
-                    elif u.wipe and prev is not None and abs(u.f - prev.f) <= 1.0:
-                        u.f_new = prev.f_new
         r = rep["layers"][la]
         r["t_old"], r["t_new"] = round(r["t_old"] * k, 2), round(_layer_time(live) * k, 2)
 

@@ -235,8 +235,14 @@ fan of each layer):
   adjustable when `dont_slow_down_outer_wall` is on. A layer sliced that way ends at that time
   and its fastest adjustable lines share one feedrate; those go back to the speed of their line
   type, capped by the filament's max volumetric speed.
-- **New speeds.** A line at its type's old speed gets the new one; a slower piece (overhang,
-  small loop) keeps its own, never above the new speed.
+- **New speeds.** A line at its type's old speed gets the new one. A wall piece slowed for an
+  overhang follows OrcaSlicer's overhang curve (the overhang speeds are blended with the wall
+  speed by how far the line hangs out, `ExtrusionProcessor.hpp`): its overhang is read back
+  from its old speed and its new speed taken on the curve of the new wall speed. Other slower
+  pieces keep their own speed, never above the new one. A wipe gets the new speed of the line
+  it ends, read the same way from its own feedrate: OrcaSlicer writes the wipe with that line's
+  speed before the cooling slowdown and never slows it (`GCode.cpp`, `CoolingBuffer.cpp`).
+- The machine end G-code is not part of the last layer: OrcaSlicer's cooling never sees it.
 - **New cooling slowdown**, by the same rule with the new settings. The layer time is measured
   the same way, scaled by how far this measure is off OrcaSlicer's on the layers it stretched
   (0.25 % on the test cube).
@@ -250,19 +256,25 @@ fan of each layer):
 - The print time in the header and in the progress lines (`M73`) is shifted by what the
   motion model says the change adds or saves; the config block gets the new values.
 
-Checked against slicing again with the suggestions (Bambu Lab H2D, ABS, "0.20mm Standard @BBL
-H2D"): the same values on all seven parts, layer times within 1 % on 90 % of the layers, fan
-within 2 PWM steps of OrcaSlicer's, print time within 0.1 min.
+Checked with the default settings on six parts in five filaments (Bambu Lab H2D, "0.20mm
+Standard @BBL H2D"; Bambu ABS, Generic ASA, Bambu PLA Basic, Generic PETG HF, Bambu TPU 95A HF):
+the G-code step against OrcaSlicer slicing again with the values the step applied.
 
-| Part | Stock: time, outer spread | Slices with the suggestions: passes, time, outer / inner spread | G-code step: time, outer / inner spread |
-|---|---|---|---|
-| test cube with dots | 33.3 min, 1.6 % (inner 74.8 %) | 2, 22.2 min, 0.3 / 2.1 % | 22.2 min, 0.3 / 2.1 % |
-| cube with a hole | 34.2 min, 26.3 % | 2, 23.2 min, 0.0 / 1.6 % | 23.2 min, 0.0 / 1.6 % |
-| Shimano bleeding spacer | 27.7 min, 20.7 % | 2, 17.3 min, 1.4 / 0.9 % | 17.3 min, 1.4 / 0.9 % |
-| gridfinity baseplate | 10.0 min, 7.9 % | 1, 11.0 min, 8.6 / 10.6 % | 11.0 min, 8.6 / 10.6 % |
-| spool adapter | 82.3 min, 15.7 % | 1, 89.7 min, 5.5 / 4.8 % | 89.7 min, 5.5 / 4.8 % |
-| submerged body | 23.8 min, 17.5 % | 1, 25.2 min, 7.5 / 8.4 % | 25.1 min, 7.6 / 8.4 % |
-| PTFE tube holder | 5.3 min, 24.4 % | 4 (not settled), 3.1 min, 10.8 / 14.1 % | 3.1 min, 5.5 / 14.2 % |
+| Filament | Extra print time, max | Outer wall spread, worst part: stock -> G-code step | Inner wall spread, worst part | Outer spread, G-code step vs OrcaSlicer | Layer time vs OrcaSlicer, 90 % of layers |
+|---|---|---|---|---|---|
+| ABS | 10 % | 59.1 -> 9.6 % | 59.1 -> 10.9 % | within 2.0 points | within 2.0 % |
+| ASA | 10 % | 16.5 -> 10.9 % | 20.8 -> 12.3 % | within 0.1 | within 0.1 % |
+| PLA | 10 % | 19.2 -> 10.0 % | 32.8 -> 9.5 % | within 0.6 | within 0.4 % |
+| PETG | 10 % | 72.6 -> 10.4 % | 72.0 -> 4.9 % | within 0.2 | within 1.3 % |
+| TPU | 10 % | 28.8 -> 8.1 % | 26.0 -> 4.9 % | within 0.4 | within 1.4 % |
+
+No part went over the time limit. Where the suggested walls would have cost more (PLA, PETG and
+TPU parts whose layers are mostly stretched by cooling, ASA with accelerations lowered to 4000),
+the walls were raised or the accelerations kept as sliced. A part already even when sliced can end
+a little less even (ABS gridfinity baseplate 8.2 -> 9.6 %), still under the 12 % goal. The one
+known gap with OrcaSlicer: a wall piece that the stock cooling slowdown held below its overhang
+speed loses the trace of the overhang (ABS PTFE tube holder, layers 2-3: OrcaSlicer 45-47 mm/s,
+the G-code step 55; same layer times).
 
 In OrcaSlicer itself (Docker, the plugin in the process's pipeline) the test cube comes out at
 65 mm/s, accelerations 4000, outer spread 0.4 %, header time 23 min 7 s against 23 min 11 s of a

@@ -44,6 +44,7 @@ ACCEL_STEP = 500.0
 ACCEL_MIN = 1000.0
 DQDT_MAX = 300.0           # mm3/s2: outer wall flow change (acceleration x line section), ABS/ASA (docs/rules.md)
 RAMP_MAX = 20.0            # % of the outer wall length spent speeding up or slowing down
+COOL_SHARE = 0.25          # the cooling slowdown sets the wall speed only when its layers hold this share of the wall
 LAYER_MARGIN = 1.3         # layer time kept this far above slow_down_layer_time (the slicer's estimate runs short)
 SPEED_MIN = 20.0
 FEATURE_SPEED = {"sparse infill": "sparse_infill_speed", "internal solid infill": "internal_solid_infill_speed",
@@ -51,6 +52,47 @@ FEATURE_SPEED = {"sparse infill": "sparse_infill_speed", "internal solid infill"
                  "gap infill": "gap_infill_speed", "bridge": "bridge_speed",
                  "floating vertical shell": "inner_wall_speed"}
 JOINT_TOP = 300.0          # the highest wall speed the joint pick tries
+GROUPS = ("speed", "accel", "cooling")
+
+
+@dataclasses.dataclass
+class Tune:
+    """What the pick aims at and what it may change. The defaults are the measured rules of
+    docs/rules.md; the plugin's settings page sets them."""
+    cv_goal: float = CV_GOAL           # % speed spread of the outer wall counted as even
+    speed_min: float = SPEED_MIN       # mm/s, the wall speed never goes below
+    speed_max: float = JOINT_TOP       # mm/s, ... nor above
+    min_layer_time: float = 0.0        # s, slow_down_layer_time; 0 = auto: 5 s for ABS/ASA, the preset's for others
+    dq_max: float = DQDT_MAX           # mm3/s2, ABS/ASA outer wall flow change
+    max_time_increase: float = 0.10    # share of the print time the change may add
+    apply: tuple = GROUPS              # which settings to change: wall speed, accelerations, cooling
+    cooling: str = "orca"              # cooling slowdown: "orca" (as the slicer) or "hidden_first"
+
+    @classmethod
+    def from_config(cls, c: dict) -> "Tune":
+        d = cls()
+        def f(k, default, lo=None):
+            try:
+                v = float(c.get(k, default))
+            except (TypeError, ValueError):
+                return default
+            return default if (lo is not None and v < lo) or v != v else v
+        apply = tuple(g for g in GROUPS if c.get(f"apply_{g}", True) is not False)
+        smin = f("speed_min", d.speed_min, 5.0)
+        smax = max(smin, f("speed_max", d.speed_max, 5.0))
+        return cls(cv_goal=f("cv_goal", d.cv_goal, 1.0), speed_min=smin, speed_max=smax,
+                   min_layer_time=f("min_layer_time", d.min_layer_time, 0.0),
+                   dq_max=f("max_flow_change", d.dq_max, 1.0),
+                   max_time_increase=f("max_time_increase", d.max_time_increase * 100, 0.0) / 100.0,
+                   apply=apply, cooling="hidden_first" if c.get("cooling") == "hidden_first" else "orca")
+
+
+def _group_of(key: str) -> str:
+    if "acceleration" in key:
+        return "accel"
+    return "cooling" if key in ("slow_down_layer_time", "fan_max_speed", "fan_min_speed") else "speed"
+
+
 _NUM = re.compile(r"^-?\d*\.?\d+(?:e-?\d+)?%?$", re.I)
 _F = re.compile(r"\bF(-?\d*\.?\d+)")
 _CFG_LINE = re.compile(r"^; (\w+) = (.*)$")
@@ -298,6 +340,7 @@ def _group_stats(segs, cfg_speed, max_vol=None, flow_ratio=1.0, edited=False, la
     vp = [s.v_peak for s in segs]
     slowed_meds = [m for m in pace.values() if m < SLOWED * ref]
     slowed = len(slowed_meds)
+    slowed_len = sum(s.length for s in full if pace.get(s.layer, ref) < SLOWED * ref)
     length = sum(s.length for s in segs)
     reach = sum(s.length for s in segs if s.v_peak >= 0.95 * s.v_target) / length if length else 0.0
     return {
@@ -313,6 +356,7 @@ def _group_stats(segs, cfg_speed, max_vol=None, flow_ratio=1.0, edited=False, la
         "slowed_on_purpose_pct": round((1 - length / all_len) * 100, 1) if all_len else 0.0,
         "layers_slowed": slowed,
         "slowed_to": round(min(slowed_meds), 1) if slowed_meds else None,
+        "slowed_share": round(slowed_len / all_len, 3) if all_len else 0.0,
         "unslowed_speed": round(ref, 1),
         "mm3_per_mm": round(xs, 4),
         "flow_p95": round(_wquant([(s.flow, s.length) for s in segs], 0.95), 2),
@@ -342,9 +386,12 @@ def _bands(segs):
 
 def analyze(gcode: str, cfg: dict | None = None, kin: dict | None = None,
             max_time_increase: float = 0.10, preset_rules: bool = True,
-            dq_max: float = DQDT_MAX) -> dict:
+            dq_max: float = DQDT_MAX, tune: Tune | None = None) -> dict:
     """preset_rules=False: the G-code as it is (equalize); the ABS cooling time is not assumed
-    to be lowered to 5 s, so the cooling slowdown limits the wall speed for ABS too."""
+    to be lowered to 5 s, so the cooling slowdown limits the wall speed for ABS too.
+    tune: goals and limits (Tune); without it the defaults with max_time_increase and dq_max."""
+    tune = tune or Tune(max_time_increase=max_time_increase, dq_max=dq_max)
+    max_time_increase, dq_max = tune.max_time_increase, tune.dq_max
     cfg = cfg if cfg is not None else parse_config(gcode)
     kin = kin if kin is not None else gk.compute_kinematics(gcode, cfg)
     segs = kin["segments"]
@@ -366,11 +413,13 @@ def analyze(gcode: str, cfg: dict | None = None, kin: dict | None = None,
             out["bands"][key] = _bands(ss)
             st = _steady(ss, paces[key])
             cap, cv, dt = _pick_cap(st, out["total_time_s"] * max_time_increase,
-                                    statistics.median(s.v_target for s in st))
+                                    statistics.median(s.v_target for s in st), tune.cv_goal)
             out["groups"][key].update(cap=cap, cap_cv=round(cv, 1), cap_dt_s=round(dt, 1))
     exts = sorted({_ext(cfg, t) for k, t in groups if k == "outer"} or {_ext(cfg, t) for _, t in groups} or {0})
     out["nozzles"] = [{"extruder": e + 1, "variant": nozzle_variant(cfg, e)} for e in exts]
     cfg = for_nozzle(cfg, exts[0])
+    tgt = target_layer_time(cfg, out["filaments"], tune)
+    out["sdl_target"] = tgt
     # one speed for both walls: the lowest of what the reachable speed, the flow headroom and
     # the cooling slowdown allow; its cost estimated with the planner
     gs = out["groups"]
@@ -382,20 +431,25 @@ def analyze(gcode: str, cfg: dict | None = None, kin: dict | None = None,
         if g["max_vol"] and g["mm3_per_mm"] and g["flow_p95"] > FLOW_HEADROOM * g["max_vol"]:
             v = FLOW_HEADROOM * g["max_vol"] / g["mm3_per_mm"]
             limits["flow"] = min(limits.get("flow", v), v)
-        # ABS/ASA get slow_down_layer_time 5 (recommend): the slowdown will stop at these layers
-        if k.startswith("outer/") and g["slowed_to"] and not edited and not (
-                preset_rules and _abs_like(out["filaments"]) and (_num(cfg, "slow_down_layer_time") or 0) > 5):
+        # a lower slow_down_layer_time (recommend: 5 s for ABS/ASA): the slowdown will stop at these layers
+        # a few slowed layers (marker dots, a thin tip) band only there: holding the whole wall
+        # down to them costs hours (30 mm cube in PLA: 16 -> 43 min)
+        if k.startswith("outer/") and g["slowed_to"] and g["slowed_share"] >= COOL_SHARE and not edited and not (
+                preset_rules and tgt is not None and (_num(cfg, "slow_down_layer_time") or 0) > tgt):
             limits["cooling"] = min(limits.get("cooling", g["slowed_to"]), g["slowed_to"])
+    if tune.speed_max < JOINT_TOP and any((_num(cfg, f"{w}_wall_speed") or 0) > tune.speed_max
+                                          for w in ("outer", "inner")):
+        limits["max"] = tune.speed_max
     if limits:
         lo = min(limits.values())
         step = 10.0 if lo >= 100 else (5.0 if lo >= 40 else 1.0)
-        v = max(10.0, math.floor(lo / step) * step)
+        v = max(10.0 if tune.speed_min <= SPEED_MIN else tune.speed_min, math.floor(lo / step) * step)
         out["walls_speed"] = {"speed": v, "limits": {k: round(x, 1) for k, x in limits.items()},
                               "dt_s": round(sum(
             _capped_time(s, v) - s.seg_time for ss in groups.values() for s in ss
             if s.v_peak > v or s.v_enter > v or s.v_exit > v), 1)}
-    if preset_rules and not edited and _abs_like(out["filaments"]):
-        js = _joint(groups, gs, paces, kin, cfg, limits, dq_max)
+    if preset_rules and not edited and _abs_like(out["filaments"]) and "cooling" in tune.apply:
+        js = _joint(groups, gs, paces, kin, cfg, limits, dq_max, tune, tgt)
         if js:
             out["walls_speed"] = js
     outer = [ss for (k, _), ss in groups.items() if k == "outer"]
@@ -409,7 +463,20 @@ def analyze(gcode: str, cfg: dict | None = None, kin: dict | None = None,
     return out
 
 
-def _joint(groups, gs, paces, kin, cfg, limits, dq_max):
+def target_layer_time(cfg: dict, filaments: dict, tune: Tune):
+    """slow_down_layer_time the pick aims at: the setting's own, else 5 s for ABS/ASA (only
+    lowered), else None (left as the preset has it); None also when cooling is not changed."""
+    if "cooling" not in tune.apply:
+        return None
+    if tune.min_layer_time > 0:
+        return tune.min_layer_time
+    sl = _num(cfg, "slow_down_layer_time", (min(filaments) - 1) if filaments else 0)
+    if _abs_like(filaments) and sl is not None:
+        return min(sl, 5.0)
+    return None
+
+
+def _joint(groups, gs, paces, kin, cfg, limits, dq_max, tune=None, tgt=None):
     """walls_speed for ABS/ASA: speed and outer wall acceleration picked together (_joint_for),
     on the walls without the cooling slowdown (recommend lowers slow_down_layer_time to 5 s)."""
     outer, inner, factor = [], [], {}
@@ -463,10 +530,14 @@ def _joint(groups, gs, paces, kin, cfg, limits, dq_max):
         for old, n in rest:
             lts[old.layer] += n.seg_time - old.seg_time
     # as fast as the flow headroom allows, the wall speed may go above the current one
-    v_top = min([JOINT_TOP] + [FLOW_HEADROOM * g["max_vol"] / g["mm3_per_mm"]
-                               for g in gs.values() if g["max_vol"] and g["mm3_per_mm"]])
-    floor = LAYER_MARGIN * min(5.0, _num(cfg, "slow_down_layer_time") or 5.0)
-    j = _joint_for(outer, inner, lts, cfg, v_top, dq_max, floor)
+    tune = tune or Tune(dq_max=dq_max)
+    v_top = min([tune.speed_max] + [FLOW_HEADROOM * g["max_vol"] / g["mm3_per_mm"]
+                                    for g in gs.values() if g["max_vol"] and g["mm3_per_mm"]])
+    floor = LAYER_MARGIN * (tgt if tgt else min(5.0, _num(cfg, "slow_down_layer_time") or 5.0))
+    acc = None
+    if "accel" not in tune.apply:     # the acceleration stays as it is: pick the speed at it
+        acc = _num(cfg, "outer_wall_acceleration") or _num(cfg, "default_acceleration") or None
+    j = _joint_for(outer, inner, lts, cfg, v_top, dq_max, floor, tune.cv_goal, tune.speed_min, acc)
     if not j:
         return None
     base = sum(s.seg_time for s in outer + inner)
@@ -494,10 +565,11 @@ def _abs_like(filaments: dict) -> bool:
     return bool(types) and types <= {"ABS", "ASA"}
 
 
-def recommend(a: dict, cfg: dict) -> list[dict]:
+def recommend(a: dict, cfg: dict, tune: Tune | None = None) -> list[dict]:
     """Preset changes. process keys: speeds and accelerations; filament keys: cooling.
     Wall speed and outer wall acceleration for any material, from the slice itself; the ABS/ASA
     ranges (cooling time, fan, accelerations) only for ABS and ASA."""
+    tune = tune or Tune()
     abs_like = _abs_like(a["filaments"])
     recs: list[dict] = []
     cfg = for_nozzle(cfg, (a.get("nozzles") or [{"extruder": 1}])[0]["extruder"] - 1)
@@ -548,13 +620,18 @@ def recommend(a: dict, cfg: dict) -> list[dict]:
                         f"overhanging wall pieces run at {old:g} mm/s, faster than the walls at {v:g}: "
                         f"the slicer puts the overhang speed in place of the wall speed, it does not cap it",
                         SRC_OVERHANG)
-    if outer and abs_like:
+    tgt = a.get("sdl_target")
+    if outer and tgt is not None:
         slowed = sum(g["layers_slowed"] for g in a["groups"].values())
-        f0 = min(a["filaments"]) - 1
-        sl = _num(cfg, "slow_down_layer_time", f0)
-        if slowed and sl is not None and sl > 5:
-            add("slow_down_layer_time", "filament", sl, 5,
+        sl = _num(cfg, "slow_down_layer_time", min(a["filaments"]) - 1)
+        if tune.min_layer_time > 0 and sl is not None and abs(sl - tgt) > 1e-6:
+            add("slow_down_layer_time", "filament", sl, tgt,
+                f"the minimum layer time set in Even Speed: {tgt:g} s", SRC_COOL)
+        elif slowed and sl is not None and sl > tgt:
+            add("slow_down_layer_time", "filament", sl, tgt,
                 f"{slowed} wall layers are slowed down for cooling: the speed changes with height", SRC_COOL)
+    if outer and abs_like:
+        f0 = min(a["filaments"]) - 1
         fmin, fmax = _num(cfg, "fan_min_speed", f0), _num(cfg, "fan_max_speed", f0)
         fans = [r["fan_median"] for b in a["bands"].values() for r in b]
         if fmin is not None and fmax is not None and fmax > fmin and fans and max(fans) - min(fans) > 10:
@@ -587,7 +664,7 @@ def recommend(a: dict, cfg: dict) -> list[dict]:
                 f"at {acc['speed']:g} mm/s the outer wall is as even at {acc['suggest']:g} mm/s2 "
                 f"(speed spread {acc['cv_at']:g}% vs {acc['cv']:g}%), time +{acc['dt_s'] / 60:.1f} min; "
                 f"lower acceleration = smaller flow jumps in the nozzle", SRC_ACCEL_SLICE)
-    return recs
+    return [r for r in recs if _group_of(r["key"]) in tune.apply]
 
 
 def _runs(segs):
@@ -621,7 +698,8 @@ def _unslow(segs, unslowed, pace=None):
     return out, k
 
 
-def _joint_for(outer, inner, layer_times, cfg, v_top, dq_max, layer_floor):
+def _joint_for(outer, inner, layer_times, cfg, v_top, dq_max, layer_floor, cv_goal=CV_GOAL,
+               v_min=SPEED_MIN, accel=None):
     """Wall speed and outer wall acceleration together (ABS/ASA). Acceleration: the highest one
     at which the outer wall flow changes no faster than dq_max (acceleration x line section),
     steps of 500. Speed: the highest one, steps of 5, at which, at that acceleration, the outer
@@ -635,6 +713,8 @@ def _joint_for(outer, inner, layer_times, cfg, v_top, dq_max, layer_floor):
         return None
     a_top = min(_num(cfg, "machine_max_acceleration_extruding") or 10000.0, 10000.0)
     a = max(ACCEL_MIN, min(a_top, math.floor(dq_max / xs / ACCEL_STEP) * ACCEL_STEP))
+    if accel:
+        a = accel
     ro, ri = _runs(outer), _runs(inner)
     a_in = _num(cfg, "inner_wall_acceleration") or _num(cfg, "default_acceleration") or a
     wall_base: dict = {}
@@ -662,8 +742,8 @@ def _joint_for(outer, inner, layer_times, cfg, v_top, dq_max, layer_floor):
         memo[v] = m
         return m
 
-    lo = sim(SPEED_MIN)
-    cv_goal = max(CV_GOAL, lo["cv"] + 1.0)
+    lo = sim(v_min)
+    cv_goal = max(cv_goal, lo["cv"] + 1.0)
     rest = {la: layer_times.get(la, 0.0) - t for la, t in wall_base.items()}
     short0 = {la for la, t in lo["lt"].items() if rest[la] + t < layer_floor}
 
@@ -672,8 +752,8 @@ def _joint_for(outer, inner, layer_times, cfg, v_top, dq_max, layer_floor):
         return (m["cv"] <= cv_goal and m["ramp"] <= RAMP_MAX
                 and not any(rest[la] + t < layer_floor for la, t in m["lt"].items() if la not in short0))
 
-    cands = [SPEED_MIN + 5 * k for k in range(int((v_top - SPEED_MIN) // 5) + 1)]
-    i, j, best = 0, len(cands) - 1, SPEED_MIN
+    cands = [v_min + 5 * k for k in range(int((v_top - v_min) // 5) + 1)]
+    i, j, best = 0, len(cands) - 1, v_min
     while i <= j:                         # faster = less even, more ramping, shorter layers
         mid = (i + j) // 2
         if ok(cands[mid]):
@@ -727,12 +807,12 @@ def _capped_time(s, v):
     return gk._seg_time(vi, vp, vo, s.accel, s.length)
 
 
-def _pick_cap(segs, budget_s, upper=None):
+def _pick_cap(segs, budget_s, upper=None, goal=CV_GOAL):
     """The highest V at which the spread of min(v_peak, V) <= CV_GOAL within the time budget;
     if unreachable, the lowest V within the budget. None: no edit needed or none affordable.
     upper: the set feedrate of the wall; a cap at or above it changes nothing."""
     base_cv = _cv(s.v_peak for s in segs)
-    if base_cv <= CV_GOAL:
+    if base_cv <= goal:
         return None, base_cv, 0.0
     top = max(s.v_peak for s in segs)
     if upper:
@@ -744,7 +824,7 @@ def _pick_cap(segs, budget_s, upper=None):
             break
         cv = _cv(min(s.v_peak, v) for s in segs)
         best = (v, cv, dt)
-        if cv <= CV_GOAL:
+        if cv <= goal:
             break
     if best is None or base_cv - best[1] < 2.0:
         return None, base_cv, 0.0
@@ -932,41 +1012,102 @@ def _retime(old: str, new: str, kin_old: dict, kin_new: dict) -> str:
 
 
 def settle(gcode: str, cfg: dict | None = None, kin: dict | None = None, max_time_increase: float = 0.10,
-           dq_max: float = DQDT_MAX, rounds: int = 4) -> tuple[str, dict]:
+           dq_max: float = DQDT_MAX, rounds: int = 4, tune: Tune | None = None) -> tuple[str, dict]:
     """The recommendations applied to the G-code, as a slice with them would come out: wall
     speed, accelerations, cooling time and fan (gcode_settings.apply redoes Orca's cooling
     slowdown and fan). The pick is re-made on the result until it holds, the way two slices with
-    the recommendations settle (55 -> 65 -> 65 on the cube), in one go. Returns (gcode, report)."""
+    the recommendations settle (55 -> 65 -> 65 on the cube), in one go. Then the time limit is
+    checked on the result itself: over it, the wall speed goes up in steps of 5 until it fits.
+    report["recs"]: the applied changes as recommend() rows against the original preset, for
+    the Optimize settings button. Returns (gcode, report)."""
+    tune = tune or Tune(max_time_increase=max_time_increase, dq_max=dq_max)
+    cooling = tune.cooling if "cooling" in tune.apply else "orca"
     cfg = cfg if cfg is not None else parse_config(gcode)
     kin = kin if kin is not None else gk.compute_kinematics(gcode, cfg)
-    a = analyze(gcode, cfg, kin, max_time_increase=max_time_increase, dq_max=dq_max)
+    a = analyze(gcode, cfg, kin, tune=tune)
     ext = (a.get("nozzles") or [{"extruder": 1}])[0]["extruder"] - 1
     base = for_nozzle(cfg, ext)
+    t0 = kin["summary"]["total_time_s"]
     vals: dict = {}
+    rows: dict = {}
     seen = set()
-    report = {"rounds": [], "time_before_s": kin["summary"]["total_time_s"], "values": {}}
-    out, kin_out, cur = gcode, kin, cfg
+    report = {"rounds": [], "time_before_s": t0, "values": {}, "recs": []}
+    out, kin_out, cur, rep = gcode, kin, cfg, None
+
+    def run(v):
+        o, r = gs.apply(gcode, base, v, cooling)
+        c = _with_values(cfg, v, ext)
+        return o, r, c, gk.compute_kinematics(o, c)
+
     for _ in range(rounds):
-        recs = recommend(a, cur)
+        recs = recommend(a, cur, tune)
         step = {r["key"]: r["new"] for r in recs if str(vals.get(r["key"])) != str(r["new"])}
         sig = tuple(sorted({**vals, **step}.items()))
         if not step or sig in seen:
             break
         seen.add(sig)
+        for r in recs:            # the button shows old = the sliced preset's value
+            rows[r["key"]] = dict(r, old=rows[r["key"]]["old"]) if r["key"] in rows else r
         vals.update(step)
         report["rounds"].append(step)
-        out, rep = gs.apply(gcode, base, vals)
-        cur = _with_values(cfg, vals, ext)
-        kin_out = gk.compute_kinematics(out, cur)
-        a = analyze(out, cur, kin_out, max_time_increase=max_time_increase, dq_max=dq_max)
-        report["apply"] = {k: v for k, v in rep.items() if k != "layers"}
+        out, rep, cur, kin_out = run(vals)
+        a = analyze(out, cur, kin_out, tune=tune)
     if not vals:
-        report.update(time_after_s=report["time_before_s"], lines_changed=0)
+        report.update(time_after_s=t0, lines_changed=0)
         return gcode, report
+    # the time limit, on the result: faster walls until it fits; then the accelerations as sliced
+    # (faster walls again); nothing fits - the G-code stays as sliced
+    limit = t0 * (1.0 + tune.max_time_increase)
+    v0 = _num(vals, "outer_wall_speed") or _num(vals, "inner_wall_speed")
+
+    def faster(v_in):
+        r = run(v_in)
+        if r[3]["summary"]["total_time_s"] <= limit:
+            return None, v_in, r
+        keys = [k for k in ("outer_wall_speed", "inner_wall_speed") if k in v_in]
+        if not keys or "speed" not in tune.apply:
+            return None
+        w0 = _num(v_in, keys[0])
+        cands = [w0 + 5 * k for k in range(1, int((tune.speed_max - w0) // 5) + 1)]
+        lo, hi, fit = 0, len(cands) - 1, None
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            v = dict(v_in, **{k: f"{cands[mid]:g}" for k in keys})
+            r = run(v)
+            if r[3]["summary"]["total_time_s"] <= limit:
+                fit, hi = (cands[mid], v, r), mid - 1
+            else:
+                lo = mid + 1
+        return fit
+
+    if kin_out["summary"]["total_time_s"] > limit:
+        over_s = kin_out["summary"]["total_time_s"] - t0
+        fit = faster(vals)
+        dropped = []
+        if not fit:
+            no_acc = {k: v for k, v in vals.items() if _group_of(k) != "accel"}
+            if no_acc != vals:
+                fit = faster(no_acc)
+                dropped = [k for k in vals if k not in no_acc]
+        if not fit:
+            report.update(time_after_s=t0, lines_changed=0, values={}, recs=[],
+                          time_limit={"applied": False, "over_s": round(over_s, 1)})
+            return gcode, report
+        speed, vals, (out, rep, cur, kin_out) = fit
+        for k in dropped:
+            rows.pop(k, None)
+        a = analyze(out, cur, kin_out, tune=tune)
+        report["time_limit"] = {"applied": True, "speed": speed, "from": v0, "dropped": dropped}
+        why = f"to keep the extra print time within {tune.max_time_increase * 100:g}%"
+        for k in ("outer_wall_speed", "inner_wall_speed"):
+            if speed is not None and k in vals and k in rows:
+                rows[k] = dict(rows[k], why=rows[k]["why"] + f"; raised from {v0:g} {why}")
+    report["recs"] = [dict(rows[k], new=v, value=_fmt_list(base, k, float(v))) for k, v in vals.items() if k in rows]
     report["values"] = vals
     report["groups"] = {k: {"cv": g["cv"]} for k, g in a["groups"].items()}
     report["time_after_s"] = kin_out["summary"]["total_time_s"]
-    report["lines_changed"] = report["apply"]["lines_changed"]
+    report["apply"] = {k: v for k, v in rep.items() if k != "layers"}
+    report["lines_changed"] = rep["lines_changed"]
     nl = "\r\n" if "\r\n" in gcode[:4096] else "\n"
     out = _retime(gcode.replace("\r\n", "\n"), out.replace("\r\n", "\n"), kin, kin_out)
     out = _rewrite_config(out, cur, vals)
@@ -984,13 +1125,21 @@ def settle(gcode: str, cfg: dict | None = None, kin: dict | None = None, max_tim
 
 
 def settle_summary(report: dict) -> str:
+    tl = report.get("time_limit") or {}
+    if tl.get("applied") is False:
+        return (f"nothing applied: the settings would add {tl['over_s'] / 60:.1f} min, over the time limit; "
+                f"raise Max extra print time to apply them")
     if not report.get("values"):
         return "nothing to change"
     v = report["values"]
     dt = (report["time_after_s"] - report["time_before_s"]) / 60
     spread = ", ".join(f"{k} {g['cv']:g}%" for k, g in report.get("groups", {}).items())
+    tl = report.get("time_limit") or {}
+    note = ""
+    if tl.get("dropped"):
+        note = f"; accelerations left as sliced to keep within the time limit"
     return (f"applied {', '.join(f'{k} {x}' for k, x in v.items())} in {len(report['rounds'])} round(s); "
-            f"wall speed spread {spread}; time {dt:+.1f} min")
+            f"wall speed spread {spread}; time {dt:+.1f} min{note}")
 
 
 def _stamp(gcode: str, report: dict, nl: str) -> str:

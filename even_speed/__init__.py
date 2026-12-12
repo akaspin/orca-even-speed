@@ -13,11 +13,12 @@
   Even Speed (slicing pipeline, psGCodePostProcess)
       Rebuilds the actual speed (Actual Speed) with a motion-planner model, measures the spread
       of the wall speed and keeps the analysis with recommendations for the button. When
-      enabled, applies the recommendations to the G-code itself (mode "settings"): wall speeds,
-      accelerations, the cooling slowdown and the fan redone as Orca would slice them, the pick
-      repeated on the result until it holds - the same G-code as slicing with the recommended
-      preset, without the second slice. Mode "cap" only lowers the wall feedrate to the
-      reachable one. On Bambu printers Orca re-reads the edited file, so the Actual Speed /
+      enabled, applies the recommendations to the G-code itself: wall speeds, accelerations,
+      the cooling slowdown and the fan redone as Orca would slice them, the pick repeated on the
+      result until it holds - the same G-code as slicing with the recommended preset, without
+      the second slice. The settings page picks what may change, the time limit (checked on the
+      result), the evenness goal, the wall speed range, the minimum layer time and how short
+      layers are slowed. On Bambu printers Orca re-reads the edited file, so the Actual Speed /
       Actual Flow views show the result; the print time in the file is updated.
   Optimize settings (script)
       Shows the recommendations from the last slice: key, old -> new, why; writes the picked
@@ -66,11 +67,17 @@ def _core():
     return mod
 
 
-_DEFAULTS = {"equalize": True,            # change the G-code
-             "mode": "settings",          # "settings": recommendations applied; "cap": wall feedrate capped
-             "walls": "outer,inner",      # cap mode: "outer" or "outer,inner"
-             "max_time_increase": 10.0,   # %, budget for the slowdown
-             "max_flow_change": 300.0}    # mm3/s2, ABS/ASA: outer wall acceleration x line section
+_DEFAULTS = {"equalize": True,            # change the G-code (off: analysis and the button only)
+             "apply_speed": True,         # what may change: wall speed ...
+             "apply_accel": True,         # ... accelerations ...
+             "apply_cooling": True,       # ... layer time and fan
+             "max_time_increase": 10.0,   # %, of the print time
+             "cv_goal": 12.0,             # %, outer wall speed spread counted as even
+             "speed_min": 20.0,           # mm/s, wall speed range
+             "speed_max": 300.0,
+             "min_layer_time": 0.0,       # s, 0 = auto: 5 for ABS/ASA, the preset's for others
+             "max_flow_change": 300.0,    # mm3/s2, ABS/ASA: outer wall acceleration x line section
+             "cooling": "orca"}           # "orca" or "hidden_first"
 _LAST = {}                                # last analysis in this session (also on disk)
 
 
@@ -93,16 +100,17 @@ _CONFIG_UI = """
 <style>
   body { font: 13px var(--orca-font, -apple-system, sans-serif); color: var(--orca-fg, #222);
          background: var(--orca-bg, #fff); margin: 0; padding: 4px 8px; }
-  .row { display: grid; grid-template-columns: 170px 150px 1fr; align-items: center; gap: 10px;
-         padding: 8px 0; border-bottom: 1px solid var(--orca-border, #ddd); }
+  .row { display: grid; grid-template-columns: 190px 210px 1fr; align-items: center; gap: 10px;
+         padding: 7px 0; border-bottom: 1px solid var(--orca-border, #ddd); }
   .row:last-of-type { border-bottom: 0; }
   label { font-weight: 600; }
   .hint { color: var(--orca-muted, #888); font-size: 12px; }
   input[type=number], select { padding: 3px 6px; font: inherit; color: inherit;
          background: var(--orca-bg, #fff); border: 1px solid var(--orca-border, #ccc); border-radius: 4px; }
-  input[type=number] { width: 70px; }
+  input[type=number] { width: 64px; }
   input:disabled, select:disabled { opacity: .5; }
   .row > span:nth-child(2) { white-space: nowrap; }
+  .checks label { font-weight: 400; margin-right: 10px; }
   .unit { margin-left: 4px; color: var(--orca-muted, #888); }
   .bar { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
   button { font: inherit; padding: 6px 18px; border-radius: 4px; border: 1px solid var(--orca-border, #ccc);
@@ -110,21 +118,30 @@ _CONFIG_UI = """
   button.main { background: var(--orca-accent, #009688); color: var(--orca-accent-fg, #fff); border-color: transparent; }
   button:disabled { opacity: .45; cursor: default; }
 </style>
-<div class="row"><label for="equalize">Even out the speed</label>
+<div class="row"><label for="equalize">Change the G-code</label>
   <span><input type="checkbox" id="equalize"></span>
-  <span class="hint">change the G-code right after slicing</span></div>
-<div class="row"><label for="mode">How</label>
-  <span><select id="mode"><option value="settings">apply the settings</option><option value="cap">cap the walls</option></select></span>
-  <span class="hint">settings: wall speed, accelerations and cooling as the button suggests, as if sliced with them; cap: only lower the wall feedrate</span></div>
-<div class="row"><label for="walls">Walls (cap)</label>
-  <span><select id="walls"><option value="outer">outer</option><option value="outer,inner">outer and inner</option></select></span>
-  <span class="hint">banding shows on the outer wall</span></div>
+  <span class="hint">apply the settings below to the G-code right after slicing, as if sliced with them; off = analysis and the button only</span></div>
+<div class="row"><label>What to change</label>
+  <span class="checks"><label><input type="checkbox" id="apply_speed"> wall speed</label><label><input type="checkbox" id="apply_accel"> accelerations</label><label><input type="checkbox" id="apply_cooling"> cooling</label></span>
+  <span class="hint">cooling: the layer time for the slowdown and the fan; an unticked part stays as sliced</span></div>
 <div class="row"><label for="max_time_increase">Max extra print time</label>
   <span><input type="number" id="max_time_increase" min="0" max="100" step="1"><span class="unit">%</span></span>
-  <span class="hint">how much print time the slowdown may cost</span></div>
+  <span class="hint">checked on the result; over it, the walls go faster</span></div>
+<div class="row"><label for="cv_goal">Speed spread goal</label>
+  <span><input type="number" id="cv_goal" min="1" max="50" step="1"><span class="unit">%</span></span>
+  <span class="hint">how even the outer wall speed must be; lower = more even and slower</span></div>
+<div class="row"><label for="speed_min">Wall speed range</label>
+  <span><input type="number" id="speed_min" min="5" max="500" step="5"> – <input type="number" id="speed_max" min="5" max="1000" step="5"><span class="unit">mm/s</span></span>
+  <span class="hint">the walls never go slower or faster than this</span></div>
+<div class="row"><label for="min_layer_time">Min layer time</label>
+  <span><input type="number" id="min_layer_time" min="0" max="120" step="1"><span class="unit">s</span></span>
+  <span class="hint">slow_down_layer_time; 0 = auto: 5 s for ABS/ASA, the preset's for other filaments</span></div>
 <div class="row"><label for="max_flow_change">Max flow change (ABS/ASA)</label>
   <span><input type="number" id="max_flow_change" min="50" max="2000" step="10"><span class="unit">mm³/s²</span></span>
-  <span class="hint">how fast the outer wall flow may change; sets the outer wall acceleration the settings suggest</span></div>
+  <span class="hint">how fast the outer wall flow may change; sets the outer wall acceleration</span></div>
+<div class="row"><label for="cooling">Cooling slowdown</label>
+  <span><select id="cooling"><option value="orca">as OrcaSlicer</option><option value="hidden_first">hidden lines first</option></select></span>
+  <span class="hint">hidden lines first: a short layer slows the infill and surfaces first, the walls only when that is not enough</span></div>
 <div class="bar">
   <button id="restore">Restore defaults</button>
   <button id="save" class="main" disabled>Save</button>
@@ -132,37 +149,39 @@ _CONFIG_UI = """
 <script>
   var DEF = __DEFAULTS__;
   var $ = function (id) { return document.getElementById(id); };
+  var NUM = ["max_time_increase", "cv_goal", "speed_min", "speed_max", "min_layer_time", "max_flow_change"];
+  var CHK = ["equalize", "apply_speed", "apply_accel", "apply_cooling"];
   var saved = {};
   function read() {
-    var t = parseFloat($("max_time_increase").value);
-    var q = parseFloat($("max_flow_change").value);
-    return { equalize: $("equalize").checked, mode: $("mode").value, walls: $("walls").value,
-             max_time_increase: isFinite(t) && t >= 0 ? t : DEF.max_time_increase,
-             max_flow_change: isFinite(q) && q > 0 ? q : DEF.max_flow_change };
+    var c = {};
+    CHK.forEach(function (k) { c[k] = $(k).checked; });
+    NUM.forEach(function (k) {
+      var v = parseFloat($(k).value);
+      c[k] = isFinite(v) && v >= 0 ? v : DEF[k];
+    });
+    if (c.speed_max < c.speed_min) c.speed_max = c.speed_min;
+    c.cooling = $("cooling").value;
+    return c;
   }
   function dirty() { return JSON.stringify(read()) !== JSON.stringify(saved); }
   function refresh() {
     var ctx = window.orca.getContext() || {};
     var ro = ctx.readOnly === true;
-    $("equalize").disabled = ro;
-    $("mode").disabled = ro || !$("equalize").checked;
-    $("walls").disabled = ro || !$("equalize").checked || $("mode").value !== "cap";
-    $("max_time_increase").disabled = ro || !$("equalize").checked;
-    $("max_flow_change").disabled = ro;
+    CHK.concat(NUM, ["cooling"]).forEach(function (k) { $(k).disabled = ro; });
+    $("cooling").disabled = ro || !$("apply_cooling").checked;
+    $("min_layer_time").disabled = ro || !$("apply_cooling").checked;
     $("save").disabled = ro || !dirty();
     $("restore").disabled = ro || (ctx.scope === "preset" && !ctx.hasPresetOverride);
   }
   function show(cfg) {
     var c = Object.assign({}, DEF, cfg || {});
-    $("equalize").checked = c.equalize !== false;
-    $("mode").value = c.mode === "cap" ? "cap" : "settings";
-    $("walls").value = c.walls === "outer,inner" ? "outer,inner" : "outer";
-    $("max_time_increase").value = c.max_time_increase;
-    $("max_flow_change").value = c.max_flow_change;
+    CHK.forEach(function (k) { $(k).checked = c[k] !== false; });
+    NUM.forEach(function (k) { $(k).value = c[k]; });
+    $("cooling").value = c.cooling === "hidden_first" ? "hidden_first" : "orca";
     saved = read();
     refresh();
   }
-  ["equalize", "mode", "walls", "max_time_increase", "max_flow_change"].forEach(function (k) {
+  CHK.concat(NUM, ["cooling"]).forEach(function (k) {
     $(k).addEventListener("input", refresh);
     $(k).addEventListener("change", refresh);
   });
@@ -206,28 +225,21 @@ class EvenSpeed(orca.slicing.SlicingPipelineCapabilityBase):
             return orca.ExecutionResult.skipped("Even Speed: already applied")
         gc = es.parse_config(gcode)
         kin = es.gk.compute_kinematics(gcode, gc)
-        budget = max(0.0, float(cfg["max_time_increase"])) / 100.0
-        dq = float(cfg.get("max_flow_change") or _DEFAULTS["max_flow_change"])
-        an = es.analyze(gcode, gc, kin, max_time_increase=budget, dq_max=dq)
-        recs = es.recommend(an, gc)
+        tune = es.Tune.from_config(cfg)
+        an = es.analyze(gcode, gc, kin, tune=tune)
+        recs = es.recommend(an, gc, tune)
         last = {"time": time.strftime("%H:%M"), "output": ctx.output_name or "",
                 "analysis": an, "recommendations": recs, "applied": None}
         msg = "Even Speed: " + "; ".join(f"{k} speed spread {g['cv']:g}%" for k, g in an["groups"].items())
-        if cfg["equalize"] and cfg.get("mode") != "cap":
-            out, rep = es.settle(gcode, gc, kin, max_time_increase=budget, dq_max=dq)
+        if cfg.get("equalize", True) and tune.apply:
+            out, rep = es.settle(gcode, gc, kin, tune=tune)
             if rep.get("values"):
                 with open(ctx.gcode_path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
                     f.write(out)
-            last["applied"] = {k: v for k, v in rep.items() if k != "apply"}
+                # the button offers what the G-code got: the settled values, not the first pick
+                last["recommendations"] = rep["recs"]
+            last["applied"] = {k: v for k, v in rep.items() if k not in ("apply", "recs")}
             msg = "Even Speed: " + es.settle_summary(rep)
-        elif cfg["equalize"]:
-            walls = tuple(w for w in str(cfg["walls"]).split(",") if w in ("outer", "inner")) or ("outer",)
-            out, rep = es.equalize(gcode, gc, kin, walls=walls, max_time_increase=budget, verify=False)
-            if rep["lines_changed"]:
-                with open(ctx.gcode_path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
-                    f.write(out)
-            last["applied"] = rep
-            msg = "Even Speed: " + es.summary(rep)
         _LAST.clear()
         _LAST.update(last)
         path = _store()
