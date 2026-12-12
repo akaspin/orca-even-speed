@@ -1,0 +1,83 @@
+# Even Speed
+
+An OrcaSlicer plugin against banding on walls.
+
+Bands on a wall come from the speed changing along it. The set wall speed is often higher than
+what the printer reaches on short segments: it speeds up on a straight, brakes at every corner
+and never gets to the set value, so the speed saws up and down. Slowing layers down for cooling
+adds steps in speed and fan along the height.
+
+The plugin rebuilds the speed the printer really prints at from the G-code (accelerations,
+corners, junction speed), measures how much it jumps along each wall and evens it out.
+
+| Before | After |
+|---|---|
+| ![Before](docs/img/es-before.png) | ![After](docs/img/es-after.png) |
+
+OrcaSlicer's Actual Speed view of an ABS part with a wavy wall, Bambu Lab H2D, stock
+"0.20mm Standard" process. Before: outer wall set to 200 mm/s, prints at 104 mm/s on average,
+speed spread 30 %. After: capped at 60 mm/s, speed spread 11 %, 2 minutes longer.
+
+## Two parts
+
+**Even Speed**, a slicing pipeline step. After the G-code is written it measures, for every
+wall type, the set and the actual speed and the speed spread (how much the actual speed varies
+from segment to segment): over 25 % banding is likely, 12-25 % soft, under 12 % even. When
+evening out is on, it gives every loop of the outer wall (and, if you pick it, of the inner
+wall) one feedrate: the one the printer really reaches there. The feedrate is only ever
+lowered; after the wall the original one comes back; other lines are left alone. The extra time
+is capped (10 % by default). A line `; even_speed: ...` at the top of the G-code sums it up. On
+Bambu printers OrcaSlicer re-reads the edited file, so the Actual Speed and Actual Flow views
+show the result; the total print time in the preview is not recomputed.
+
+**Optimize settings**, a button: Plugins -> even_speed -> the run icon on the Optimize settings
+row. It takes the analysis of the last slice and lists preset changes: setting, old and new
+value, why.
+
+![Optimize settings](docs/img/es-optimize.png)
+
+For ABS and ASA it suggests:
+
+- one speed for the outer and inner walls, the reachable one;
+- `slow_down_layer_time` 5 s, so that only tiny layers are slowed down;
+- `fan_max_speed` = `fan_min_speed`, so the fan does not change with height;
+- accelerations: default 3000-4000, outer wall 2000-2500, inner wall not 0.
+
+Each rule and the measurements behind it are in [docs/rules.md](docs/rules.md). For other
+materials the window shows the analysis only. Apply writes the ticked rows into the process and
+filament presets and leaves them unsaved: save them yourself and slice again.
+
+## Requirements
+
+OrcaSlicer 2.5 with plugin support (tested on 2.5.3). No Python dependencies.
+
+## Install
+
+    python3 build.py --install
+
+Restart OrcaSlicer. Or build with `python3 build.py` and install `dist/*.whl` through
+Plugins -> Install plugin.
+
+## Use
+
+In the process settings, Others tab, add **Even Speed** to `slicing_pipeline_plugin`. Slice, check
+the Actual Speed view, then press Optimize settings if you want the presets changed too.
+
+With [Curl Anchors](https://github.com/akaspin/orca-curl-anchors), list Curl Anchors first and
+Even Speed second, so the analysis sees the anchors.
+
+## Settings
+
+Plugins -> even_speed -> Config, or Configure in the process's Plugin Configuration section:
+
+![Settings](docs/img/es-settings.png)
+
+| Setting | Default | Meaning |
+|---|---|---|
+| Even out the speed | on | edit the G-code; off = analysis only |
+| Walls | outer | outer, or outer and inner |
+| Max extra print time | 10 % | how much time the slowdown may cost |
+
+## Tests
+
+    python3 -m pytest tests
