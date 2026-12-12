@@ -179,9 +179,10 @@ parts, 6 s for the oval, 15 s for the 296-layer spool adapter.
 and, mostly, slower / faster walls: the oval 45 / 55 / 70, the spool adapter 70 / 100 / 130,
 the grid plate 135 / 175 / 205 mm/s.
 
-**A slow layer is not always the cooling slowdown.** Bambu Studio slows the wall pieces over
-overhangs and smooths the speed around them (`smooth_speed_discontinuity_area`, on by default,
-GCode.cpp `smooth_speed_discontinuity_area`): on the rounded body's underside 52 % of the outer
+**A slow layer is not always the cooling slowdown.** The slicer slows the wall pieces over
+overhangs (`overhang_N_4_speed`); Bambu Studio also smooths the speed around them
+(`smooth_speed_discontinuity_area`, on by default; OrcaSlicer 2.5 has no such setting, and its
+`slowdown_for_curled_perimeters` is off by default): on the rounded body's underside 52 % of the outer
 wall runs at 36–86 mm/s while the wall speed is 110, with the same feedrates when the cooling
 slowdown is off. Even Speed counts a layer as slowed for cooling only when its time sits near
 `slow_down_layer_time` (within 1.35×); on any other slow layer the slow pieces count as slowed

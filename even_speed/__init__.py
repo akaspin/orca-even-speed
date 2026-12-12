@@ -261,10 +261,19 @@ _WINDOW = """<!doctype html><html><head><meta charset="utf-8"><style>
 </script></body></html>"""
 
 
-def _shape(current, new):
-    """The new number shaped like the preset's current value: "4000" or "4000,4000,..."."""
-    n = len(str(current).split(",")) if current not in (None, "") else 1
-    return ",".join([new] * n)
+def _list(v):
+    return _core().preset_list(v)
+
+
+def _val(preset, key):
+    try:
+        return preset.config_value(key) if preset is not None else None
+    except Exception:
+        return None
+
+
+def _shape(current, new, variants=None, want=None):
+    return _core().preset_value(current, new, variants, want)
 
 
 class OptimizeSettings(orca.script.ScriptPluginCapabilityBase):
@@ -318,15 +327,20 @@ class OptimizeSettings(orca.script.ScriptPluginCapabilityBase):
         fils = list(bundle.current_filament_presets())
         slots = sorted(int(s) for s in self._last["analysis"].get("filaments", {}) or {"1": ""})
         plan = {"process": {}, "filament": {s: {} for s in slots}}
+        noz = self._last["analysis"].get("nozzles") or []
+        want_p = {(str(n["extruder"]), n["variant"]) for n in noz}
+        want_f = {n["variant"] for n in noz}
+        pv = list(zip(_list(_val(proc, "print_extruder_id")), _list(_val(proc, "print_extruder_variant"))))
         for r in recs:
             if r["scope"] == "process":
                 cur = proc.config_value(r["key"]) if proc is not None else None
-                plan["process"][r["key"]] = _shape(cur, r["new"])
+                plan["process"][r["key"]] = _shape(cur, r["new"], pv, want_p)
             else:
                 for s in slots:
                     p = fils[s - 1] if 0 < s <= len(fils) else None
                     cur = p.config_value(r["key"]) if p is not None else None
-                    plan["filament"][s][r["key"]] = _shape(cur, r["new"])
+                    fv = _list(_val(p, "filament_extruder_variant"))
+                    plan["filament"][s][r["key"]] = _shape(cur, r["new"], fv, want_f)
         self._enqueue({"command": "apply", "plan": plan})
 
     def _apply(self, m):

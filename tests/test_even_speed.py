@@ -261,3 +261,33 @@ def test_slow_layer_far_from_cooling_time_is_not_cooling():
     a = es.analyze(g, es.parse_config(g))
     assert a["groups"]["outer/T0"]["layers_slowed"] == 0
     assert "cooling" not in a.get("walls_speed", {}).get("limits", {})
+
+
+def test_nozzle_values_follow_filament_map():
+    """H2D: process speeds and accelerations are one per nozzle; the part's nozzle is filament_map,
+    not the T number (T0 on the right nozzle reads index 1)."""
+    g = make_gcode().replace("; outer_wall_speed = 200,200", "; outer_wall_speed = 500,200") \
+        .replace("; default_acceleration = 8000,8000", "; default_acceleration = 10000,8000") \
+        .replace("; CONFIG_BLOCK_END", "; extruder_type = Direct Drive,Direct Drive\n"
+                 "; nozzle_volume_type = High Flow,Standard\n; filament_map = 2\n; CONFIG_BLOCK_END")
+    cfg = es.parse_config(g)
+    a = es.analyze(g, cfg)
+    assert a["nozzles"] == [{"extruder": 2, "variant": "Direct Drive Standard"}]
+    assert a["groups"]["outer/T0"]["config_speed"] == 200
+    recs = {r["key"]: r for r in es.recommend(a, cfg)}
+    assert recs["outer_wall_speed"]["old"] == "200"
+    assert recs["default_acceleration"]["old"] == "8000" and recs["default_acceleration"]["value"] == "4000"
+
+
+def test_preset_value_writes_only_the_parts_nozzle():
+    ids = ["1", "1", "1", "2", "2", "2", "2"]
+    names = ["Direct Drive Standard", "Direct Drive High Flow", "Direct Drive E3D High Flow",
+             "Direct Drive Standard", "Direct Drive High Flow", "Direct Drive TPU High Flow",
+             "Direct Drive E3D High Flow"]
+    cur = "200,500,500,200,500,500,500"
+    got = es.preset_value(cur, "65", list(zip(ids, names)), {("2", "Direct Drive Standard")})
+    assert got == "200,500,500,65,500,500,500"
+    assert es.preset_value("12", "5", [], set()) == "5"
+    assert es.preset_value(cur, "65") == ",".join(["65"] * 7)          # no variant list: all
+    fv = es.preset_list('"Direct Drive Standard";"Direct Drive High Flow";"Direct Drive E3D High Flow"')
+    assert es.preset_value("12,12,12", "5", fv, {"Direct Drive Standard"}) == "5,12,12"

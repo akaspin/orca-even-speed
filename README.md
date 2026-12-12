@@ -62,7 +62,9 @@ without the cooling slowdown and settles the speed.
 
 Each rule and the measurements behind it are in [docs/rules.md](docs/rules.md). Apply writes the
 ticked rows into the process and filament presets and leaves them unsaved: save them yourself
-and slice again.
+and slice again. On printers with several nozzles or nozzle types (H2D: Standard, High Flow, ...)
+the presets keep one value per nozzle variant; the plugin reads the values of the nozzle the part
+printed with and writes only that nozzle's entries, the other variants keep theirs.
 
 ## Requirements
 

@@ -106,6 +106,80 @@ def _str(cfg: dict, key: str, idx: int = 0) -> str:
     return parts[idx] if idx < len(parts) else parts[0]
 
 
+def _ext(cfg: dict, t: int) -> int:
+    """The nozzle (0-based extruder) filament T<t> prints with: `filament_map` (1-based) of
+    multi-nozzle printers (H2D); 0 for single-nozzle ones."""
+    m = _items(cfg, "filament_map")
+    try:
+        return max(0, int(m[t]) - 1) if t < len(m) else 0
+    except ValueError:
+        return 0
+
+
+def _nozzle_key(key: str) -> bool:
+    """Process speeds, accelerations and jerks: one value per nozzle in the G-code of Orca 2.5
+    and Studio 2.x (GCode.cpp NOZZLE_CONFIG); fan and filament keys are per filament."""
+    return (key.endswith(("_speed", "_acceleration", "_jerk"))
+            and not key.startswith(("filament_", "fan_", "slow_down_", "machine_"))
+            and "fan_speed" not in key)
+
+
+def for_nozzle(cfg: dict, ext: int) -> dict:
+    """The config with the per-nozzle process values of nozzle `ext` only."""
+    n = len(_items(cfg, "extruder_type")) or 1
+    out = dict(cfg)
+    if n < 2:
+        return out
+    for k, v in cfg.items():
+        if isinstance(v, list) and len(v) == n and _nozzle_key(k):
+            out[k] = [v[min(ext, n - 1)]]
+    return out
+
+
+def nozzle_variant(cfg: dict, ext: int) -> str:
+    """"Direct Drive Standard" etc.: the preset variant of the nozzle `ext`, as Orca names it
+    in print_extruder_variant (extruder_type + nozzle_volume_type)."""
+    et, nv = _items(cfg, "extruder_type"), _items(cfg, "nozzle_volume_type")
+    pick = lambda xs: xs[ext] if ext < len(xs) else (xs[0] if xs else "")
+    return f"{pick(et)} {pick(nv)}".strip()
+
+
+def _items(cfg: dict, key: str) -> list[str]:
+    """A list-valued config key: numeric lists are parsed already, text ones ("Direct Drive,Direct Drive",
+    '"a";"b"') are split here."""
+    v = cfg.get(key)
+    if isinstance(v, list):
+        return [str(x).strip('"') for x in v]
+    if not v:
+        return []
+    return [x.strip().strip('"') for x in str(v).split(";" if ";" in str(v) else ",")]
+
+
+def preset_list(v) -> list[str]:
+    """A preset value as a list of strings: "200,500" / '"Direct Drive Standard";"..."' / list."""
+    if isinstance(v, (list, tuple)):
+        return [str(x).strip().strip('"') for x in v]
+    if v in (None, ""):
+        return []
+    sep = ";" if ";" in str(v) else ","
+    return [x.strip().strip('"') for x in str(v).split(sep)]
+
+
+def preset_value(current, new: str, variants=None, want=None) -> str:
+    """The new number shaped like the preset's current value, written only at the entries of the
+    part's nozzle: Orca 2.5 presets keep one value per nozzle variant ("200,500,500,..." for
+    Standard / High Flow / ...), the other variants keep theirs. variants: the preset's entry
+    names (process: (print_extruder_id, print_extruder_variant) pairs; filament:
+    filament_extruder_variant), want: the ones of the part's nozzle. Without them: every entry."""
+    vals = preset_list(current) or [new]
+    variants = list(variants or [])
+    if want and len(variants) == len(vals):
+        hit = [i for i, v in enumerate(variants) if v in want]
+        if hit:
+            return ",".join(new if i in hit else x for i, x in enumerate(vals))
+    return ",".join([new] * len(vals))
+
+
 # ---------------------------------------------------------------- metrics
 def _cv(vals) -> float:
     vals = list(vals)
@@ -177,9 +251,10 @@ def _steady(segs, pace=None):
 def _pace(segs, unslowed, layer_times, sdl):
     """The feedrate each layer's wall pieces are compared with. A layer slow because the cooling
     slowdown stretched it (its time sits near slow_down_layer_time): its own usual feedrate. A layer
-    slow for another reason (mostly overhang pieces and the speed transitions the slicer puts
-    around them, smooth_speed_discontinuity_area; measured: the same F with the cooling slowdown
-    off): the wall speed, so those pieces count as slowed on purpose. sdl 0: no cooling slowdown."""
+    slow for another reason (overhang pieces at overhang_N_4_speed; in Bambu Studio also the speed
+    transitions around them, smooth_speed_discontinuity_area, which Orca 2.5 lacks; measured: the
+    same F with the cooling slowdown off): the wall speed, so those pieces count as slowed on
+    purpose. sdl 0: no cooling slowdown."""
     ref = _layer_ref(segs)
     if not unslowed:
         return ref
@@ -278,7 +353,7 @@ def analyze(gcode: str, cfg: dict | None = None, kin: dict | None = None,
     for (k, t), ss in sorted(groups.items()):
         key = f"{k}/T{t}"
         sdl = (_num(cfg, "slow_down_layer_time", t) or 0.0) if (_num(cfg, "slow_down_for_layer_cooling", t, 1) or 0) else 0.0
-        out["groups"][key] = _group_stats(ss, _num(cfg, f"{k}_wall_speed", t),
+        out["groups"][key] = _group_stats(ss, _num(cfg, f"{k}_wall_speed", _ext(cfg, t)),
                                           _num(cfg, "filament_max_volumetric_speed", t),
                                           _num(cfg, "filament_flow_ratio", t, 1.0), edited,
                                           kin["layer_times"], sdl)
@@ -289,6 +364,9 @@ def analyze(gcode: str, cfg: dict | None = None, kin: dict | None = None,
             cap, cv, dt = _pick_cap(st, out["total_time_s"] * max_time_increase,
                                     statistics.median(s.v_target for s in st))
             out["groups"][key].update(cap=cap, cap_cv=round(cv, 1), cap_dt_s=round(dt, 1))
+    exts = sorted({_ext(cfg, t) for k, t in groups if k == "outer"} or {_ext(cfg, t) for _, t in groups} or {0})
+    out["nozzles"] = [{"extruder": e + 1, "variant": nozzle_variant(cfg, e)} for e in exts]
+    cfg = for_nozzle(cfg, exts[0])
     # one speed for both walls: the lowest of what the reachable speed, the flow headroom and
     # the cooling slowdown allow; its cost estimated with the planner
     gs = out["groups"]
@@ -351,7 +429,7 @@ def _joint(groups, gs, paces, kin, cfg, limits, dq_max):
     for s in kin["segments"]:
         key = FEATURE_SPEED.get(s.feature.strip().lower())
         if s.layer in factor and key and s.e > 0 and s.v_peak > 0 and s.flow > 0:
-            v_un = _num(cfg, key, s.tool) or s.v_target
+            v_un = _num(cfg, key) or s.v_target
             mv = _num(cfg, "filament_max_volumetric_speed", s.tool)
             if mv:
                 v_un = min(v_un, mv / (s.flow / s.v_peak))
@@ -400,6 +478,7 @@ def recommend(a: dict, cfg: dict) -> list[dict]:
     ranges (cooling time, fan, accelerations) only for ABS and ASA."""
     abs_like = _abs_like(a["filaments"])
     recs: list[dict] = []
+    cfg = for_nozzle(cfg, (a.get("nozzles") or [{"extruder": 1}])[0]["extruder"] - 1)
 
     def add(key, scope, old, new, why, src):
         if old is None or abs(float(old) - float(new)) < 1e-6:
