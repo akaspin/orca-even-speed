@@ -3,7 +3,7 @@
 #
 # [tool.orcaslicer.plugin]
 # name = "Even Speed"
-# description = "Even wall speed: finds where the motion planner cannot reach the wall speed (speed saw, banding), caps the wall feedrate in the G-code to the reachable one, and offers preset changes."
+# description = "Even wall speed: finds where the wall speed changes along the part (cooling slowdown, unreachable speed, banding), applies the fitting wall speed, accelerations and cooling to the G-code as a slice with them would come out, and offers the same preset changes."
 # author = "akaspin"
 # version = "0.1.0"
 # type = "slicing-pipeline"
@@ -12,16 +12,19 @@
 
   Even Speed (slicing pipeline, psGCodePostProcess)
       Rebuilds the actual speed (Actual Speed) with a motion-planner model, measures the spread
-      of the wall speed, keeps the analysis with recommendations for the button and, when
-      enabled, gives every wall one feedrate - the reachable one (the feedrate is only lowered;
-      after the wall the original one is restored). On Bambu printers Orca re-reads the edited
-      file, so the Actual Speed / Actual Flow views show the result; Orca does not recompute the
-      total print time.
+      of the wall speed and keeps the analysis with recommendations for the button. When
+      enabled, applies the recommendations to the G-code itself (mode "settings"): wall speeds,
+      accelerations, the cooling slowdown and the fan redone as Orca would slice them, the pick
+      repeated on the result until it holds - the same G-code as slicing with the recommended
+      preset, without the second slice. Mode "cap" only lowers the wall feedrate to the
+      reachable one. On Bambu printers Orca re-reads the edited file, so the Actual Speed /
+      Actual Flow views show the result; the print time in the file is updated.
   Optimize settings (script)
       Shows the recommendations from the last slice: key, old -> new, why; writes the picked
       ones into the process and filament presets. The presets are left unsaved.
 
-The core (core/even_speed.py, core/gcode_kinematics.py) is standard library only.
+The core (core/even_speed.py, core/gcode_settings.py, core/gcode_kinematics.py) is standard
+library only.
 """
 import contextlib
 import importlib.util
@@ -63,8 +66,9 @@ def _core():
     return mod
 
 
-_DEFAULTS = {"equalize": True,            # cap the wall feedrate in the G-code
-             "walls": "outer,inner",      # "outer" or "outer,inner"
+_DEFAULTS = {"equalize": True,            # change the G-code
+             "mode": "settings",          # "settings": recommendations applied; "cap": wall feedrate capped
+             "walls": "outer,inner",      # cap mode: "outer" or "outer,inner"
              "max_time_increase": 10.0,   # %, budget for the slowdown
              "max_flow_change": 300.0}    # mm3/s2, ABS/ASA: outer wall acceleration x line section
 _LAST = {}                                # last analysis in this session (also on disk)
@@ -108,8 +112,11 @@ _CONFIG_UI = """
 </style>
 <div class="row"><label for="equalize">Even out the speed</label>
   <span><input type="checkbox" id="equalize"></span>
-  <span class="hint">one feedrate per wall: the one the motion planner really reaches; only ever lowered</span></div>
-<div class="row"><label for="walls">Walls</label>
+  <span class="hint">change the G-code right after slicing</span></div>
+<div class="row"><label for="mode">How</label>
+  <span><select id="mode"><option value="settings">apply the settings</option><option value="cap">cap the walls</option></select></span>
+  <span class="hint">settings: wall speed, accelerations and cooling as the button suggests, as if sliced with them; cap: only lower the wall feedrate</span></div>
+<div class="row"><label for="walls">Walls (cap)</label>
   <span><select id="walls"><option value="outer">outer</option><option value="outer,inner">outer and inner</option></select></span>
   <span class="hint">banding shows on the outer wall</span></div>
 <div class="row"><label for="max_time_increase">Max extra print time</label>
@@ -129,7 +136,7 @@ _CONFIG_UI = """
   function read() {
     var t = parseFloat($("max_time_increase").value);
     var q = parseFloat($("max_flow_change").value);
-    return { equalize: $("equalize").checked, walls: $("walls").value,
+    return { equalize: $("equalize").checked, mode: $("mode").value, walls: $("walls").value,
              max_time_increase: isFinite(t) && t >= 0 ? t : DEF.max_time_increase,
              max_flow_change: isFinite(q) && q > 0 ? q : DEF.max_flow_change };
   }
@@ -138,7 +145,8 @@ _CONFIG_UI = """
     var ctx = window.orca.getContext() || {};
     var ro = ctx.readOnly === true;
     $("equalize").disabled = ro;
-    $("walls").disabled = ro || !$("equalize").checked;
+    $("mode").disabled = ro || !$("equalize").checked;
+    $("walls").disabled = ro || !$("equalize").checked || $("mode").value !== "cap";
     $("max_time_increase").disabled = ro || !$("equalize").checked;
     $("max_flow_change").disabled = ro;
     $("save").disabled = ro || !dirty();
@@ -147,13 +155,14 @@ _CONFIG_UI = """
   function show(cfg) {
     var c = Object.assign({}, DEF, cfg || {});
     $("equalize").checked = c.equalize !== false;
+    $("mode").value = c.mode === "cap" ? "cap" : "settings";
     $("walls").value = c.walls === "outer,inner" ? "outer,inner" : "outer";
     $("max_time_increase").value = c.max_time_increase;
     $("max_flow_change").value = c.max_flow_change;
     saved = read();
     refresh();
   }
-  ["equalize", "walls", "max_time_increase", "max_flow_change"].forEach(function (k) {
+  ["equalize", "mode", "walls", "max_time_increase", "max_flow_change"].forEach(function (k) {
     $(k).addEventListener("input", refresh);
     $(k).addEventListener("change", refresh);
   });
@@ -193,7 +202,7 @@ class EvenSpeed(orca.slicing.SlicingPipelineCapabilityBase):
         t0 = time.time()
         with open(ctx.gcode_path, "r", encoding="utf-8", errors="surrogateescape", newline="") as f:
             gcode = f.read()
-        if "; even_speed:" in gcode[:4000]:        # the hook may fire again on export
+        if "; even_speed" in gcode[:4000]:         # the hook may fire again on export
             return orca.ExecutionResult.skipped("Even Speed: already applied")
         gc = es.parse_config(gcode)
         kin = es.gk.compute_kinematics(gcode, gc)
@@ -204,7 +213,14 @@ class EvenSpeed(orca.slicing.SlicingPipelineCapabilityBase):
         last = {"time": time.strftime("%H:%M"), "output": ctx.output_name or "",
                 "analysis": an, "recommendations": recs, "applied": None}
         msg = "Even Speed: " + "; ".join(f"{k} speed spread {g['cv']:g}%" for k, g in an["groups"].items())
-        if cfg["equalize"]:
+        if cfg["equalize"] and cfg.get("mode") != "cap":
+            out, rep = es.settle(gcode, gc, kin, max_time_increase=budget, dq_max=dq)
+            if rep.get("values"):
+                with open(ctx.gcode_path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+                    f.write(out)
+            last["applied"] = {k: v for k, v in rep.items() if k != "apply"}
+            msg = "Even Speed: " + es.settle_summary(rep)
+        elif cfg["equalize"]:
             walls = tuple(w for w in str(cfg["walls"]).split(",") if w in ("outer", "inner")) or ("outer",)
             out, rep = es.equalize(gcode, gc, kin, walls=walls, max_time_increase=budget, verify=False)
             if rep["lines_changed"]:

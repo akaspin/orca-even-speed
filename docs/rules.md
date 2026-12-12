@@ -221,3 +221,49 @@ filament. 300 mm³/s² is a starting point, not a measurement: a test print sett
 - `outer_wall_acceleration`: picked with the wall speed (see above). The fixed range 2000–2500
   (H2D Standard: 5000; Bambu's Balanced Strength: 2000) is used only when the pick cannot run.
 - `inner_wall_acceleration` not 0: 0 means "same as the default".
+
+## Settings applied to the G-code {#settings-in-gcode}
+
+The slicing step does not stop at suggesting settings: it applies them to the G-code, the way
+OrcaSlicer 2.5.3 would have sliced with them (`CoolingBuffer.cpp`, the cooling slowdown and the
+fan of each layer):
+
+- **Undo the old cooling slowdown.** OrcaSlicer times a layer as the sum of length / feedrate
+  of each move from the layer's first extrusion, without accelerations. A layer shorter than
+  `slow_down_layer_time` gets its fastest adjustable lines capped at one feedrate so the layer
+  takes `slow_down_layer_time` x 1.001, never below `slow_down_min_speed`; the outer wall is not
+  adjustable when `dont_slow_down_outer_wall` is on. A layer sliced that way ends at that time
+  and its fastest adjustable lines share one feedrate; those go back to the speed of their line
+  type, capped by the filament's max volumetric speed.
+- **New speeds.** A line at its type's old speed gets the new one; a slower piece (overhang,
+  small loop) keeps its own, never above the new speed.
+- **New cooling slowdown**, by the same rule with the new settings. The layer time is measured
+  the same way, scaled by how far this measure is off OrcaSlicer's on the layers it stretched
+  (0.25 % on the test cube).
+- **Accelerations.** Each `M204 S` before a line gets the new value for its line type (or the
+  new travel acceleration, before a travel), only where it held the old one.
+- **Fan.** The part fan of a layer is recomputed from its new time: max below
+  `slow_down_layer_time`, min above `fan_cooling_layer_time`, linear between. Layers whose time
+  and fan settings did not change keep the slicer's value.
+- **Until it holds.** The pick runs again on the result; two slices with the suggestions on the
+  test cube give 55, then 65 mm/s, the G-code step gets 65 in one go.
+- The print time in the header and in the progress lines (`M73`) is shifted by what the
+  motion model says the change adds or saves; the config block gets the new values.
+
+Checked against slicing again with the suggestions (Bambu Lab H2D, ABS, "0.20mm Standard @BBL
+H2D"): the same values on all seven parts, layer times within 1 % on 90 % of the layers, fan
+within 2 PWM steps of OrcaSlicer's, print time within 0.1 min.
+
+| Part | Stock: time, outer spread | Slices with the suggestions: passes, time, outer / inner spread | G-code step: time, outer / inner spread |
+|---|---|---|---|
+| test cube with dots | 33.3 min, 1.6 % (inner 74.8 %) | 2, 22.2 min, 0.3 / 2.1 % | 22.2 min, 0.3 / 2.1 % |
+| cube with a hole | 34.2 min, 26.3 % | 2, 23.2 min, 0.0 / 1.6 % | 23.2 min, 0.0 / 1.6 % |
+| Shimano bleeding spacer | 27.7 min, 20.7 % | 2, 17.3 min, 1.4 / 0.9 % | 17.3 min, 1.4 / 0.9 % |
+| gridfinity baseplate | 10.0 min, 7.9 % | 1, 11.0 min, 8.6 / 10.6 % | 11.0 min, 8.6 / 10.6 % |
+| spool adapter | 82.3 min, 15.7 % | 1, 89.7 min, 5.5 / 4.8 % | 89.7 min, 5.5 / 4.8 % |
+| submerged body | 23.8 min, 17.5 % | 1, 25.2 min, 7.5 / 8.4 % | 25.1 min, 7.6 / 8.4 % |
+| PTFE tube holder | 5.3 min, 24.4 % | 4 (not settled), 3.1 min, 10.8 / 14.1 % | 3.1 min, 5.5 / 14.2 % |
+
+In OrcaSlicer itself (Docker, the plugin in the process's pipeline) the test cube comes out at
+65 mm/s, accelerations 4000, outer spread 0.4 %, header time 23 min 7 s against 23 min 11 s of a
+slice with the suggestions.

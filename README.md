@@ -8,7 +8,9 @@ and never gets to the set value, so the speed saws up and down. Slowing layers d
 adds steps in speed and fan along the height.
 
 The plugin rebuilds the speed the printer really prints at from the G-code (accelerations,
-corners, junction speed), measures how much it jumps along each wall and evens it out.
+corners, junction speed), measures how much it jumps along each wall, picks the wall speed,
+accelerations and cooling that keep it even and applies them to the G-code right after slicing:
+you get the same G-code as slicing again with those settings, without slicing again.
 
 | Before | After |
 |---|---|
@@ -23,12 +25,25 @@ speed spread 30 %. After: capped at 60 mm/s, speed spread 11 %, 2 minutes longer
 **Even Speed**, a slicing pipeline step. After the G-code is written it measures, for every
 wall type, the set and the actual speed and the speed spread (how much the actual speed varies
 from segment to segment): over 25 % banding is likely, 12-25 % soft, under 12 % even. When
-evening out is on, it gives every loop of the outer wall (and, if you pick it, of the inner
-wall) one feedrate: the one the printer really reaches there. The feedrate is only ever
-lowered; after the wall the original one comes back; other lines are left alone. The extra time
-is capped (10 % by default). A line `; even_speed: ...` at the top of the G-code sums it up. On
-Bambu printers OrcaSlicer re-reads the edited file, so the Actual Speed and Actual Flow views
-show the result; the total print time in the preview is not recomputed.
+evening out is on, it applies the settings the Optimize settings button would suggest (below)
+to the G-code, the way OrcaSlicer would have sliced with them:
+
+- wall feedrates go to the new wall speed; pieces that were slower (overhangs, small loops)
+  keep theirs, never above the new speed;
+- the acceleration before each line goes to the new value for its line type;
+- the cooling slowdown is undone with the old settings and done again with the new ones, by
+  OrcaSlicer's own rule (the fastest lines of a short layer are capped at one speed, down to
+  the minimum speed, the outer wall left alone if the profile says so);
+- the part fan of each layer is recomputed from the new layer time;
+- the pick is made again on the result until it stops changing (two slices on the test cube:
+  55, then 65 mm/s), so you get the final speed in one slice.
+
+Geometry, extrusion, travel, retraction and wipes stay as they are. A line
+`; even_speed_settled: ...` at the top of the G-code lists the applied values, the config block
+at the end carries them, and the print time in the header and the progress lines is updated.
+On Bambu printers OrcaSlicer re-reads the edited file, so the Actual Speed and Actual Flow views
+show the result. Mode "cap the walls" is the older, gentler option: it only lowers the wall
+feedrate to the reachable one and leaves the cooling slowdown, accelerations and fan alone.
 
 **Optimize settings**, a button: Plugins -> even_speed -> the run icon on the Optimize settings
 row. It takes the analysis of the last slice and lists preset changes: setting, old and new
@@ -57,8 +72,8 @@ gets short enough for the cooling slowdown. The speed may go up. Plus the measur
 - `fan_max_speed` = `fan_min_speed`, so the fan does not change with height;
 - accelerations: default 3000-4000, inner wall not 0.
 
-Slice again with the suggested settings and run it once more: the second pass works from a slice
-without the cooling slowdown and settles the speed.
+With evening out on, the G-code already has these values; Apply only puts them into the presets
+so the next slice starts from them.
 
 Each rule and the measurements behind it are in [docs/rules.md](docs/rules.md). Apply writes the
 ticked rows into the process and filament presets and leaves them unsaved: save them yourself
@@ -94,7 +109,8 @@ Plugins -> even_speed -> Config, or Configure in the process's Plugin Configurat
 | Setting | Default | Meaning |
 |---|---|---|
 | Even out the speed | on | edit the G-code; off = analysis only |
-| Walls | outer | outer, or outer and inner |
+| How | apply the settings | apply the settings: the suggested wall speed, accelerations and cooling, as if sliced with them; cap the walls: only lower the wall feedrate |
+| Walls (cap) | outer and inner | for "cap the walls": outer, or outer and inner |
 | Max extra print time | 10 % | how much time the slowdown may cost |
 | Max flow change (ABS/ASA) | 300 mm³/s² | how fast the outer wall flow may change; sets the suggested outer wall acceleration |
 

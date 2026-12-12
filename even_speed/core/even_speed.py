@@ -13,6 +13,8 @@ or switches.
                         ABS/ASA ranges (cooling time, fan, accelerations) for ABS and ASA only.
   equalize(gcode)     - one feedrate per wall type and nozzle, the reachable one; only ever
                         lowered, the original feedrate is restored after the wall.
+  settle(gcode)       - the recommendations applied to the G-code itself, as a slice with them
+                        would come out (gcode_settings.apply), repeated until the pick holds.
 
 Standard library only (goes into the Orca plugin wheel next to gcode_kinematics.py).
 """
@@ -25,8 +27,10 @@ import statistics
 
 try:
     from . import gcode_kinematics as gk          # scripts/lib as a package
+    from . import gcode_settings as gs
 except ImportError:                               # plugin wheel: core/ on sys.path
     import gcode_kinematics as gk
+    import gcode_settings as gs
 
 CLASSES = {"outer wall": "outer", "inner wall": "inner"}
 BAND_MM = 10.0
@@ -838,6 +842,155 @@ def equalize(gcode: str, cfg: dict | None = None, kin: dict | None = None,
     else:
         report["time_after_s"] = total
     return out, report
+
+
+# ---------------------------------------------------------------- settle
+def _with_values(cfg: dict, vals: dict, ext: int) -> dict:
+    """cfg with vals set: per-nozzle lists get the value at the part's nozzle only, other lists
+    (per filament) everywhere, scalars replaced."""
+    out = dict(cfg)
+    n = len(_items(cfg, "extruder_type")) or 1
+    for k, v in vals.items():
+        cur = cfg.get(k)
+        if isinstance(cur, list):
+            if n > 1 and len(cur) == n and _nozzle_key(k):
+                cur = list(cur)
+                cur[min(ext, n - 1)] = str(v)
+                out[k] = cur
+            else:
+                out[k] = [str(v)] * len(cur)
+        else:
+            out[k] = str(v)
+    return out
+
+
+def _rewrite_config(gcode: str, cfg: dict, keys) -> str:
+    """The config block of the G-code with the values of cfg for keys."""
+    def val(k):
+        v = cfg[k]
+        return ",".join(v) if isinstance(v, list) else str(v)
+    want = {k: val(k) for k in keys if k in cfg}
+    if not want:
+        return gcode
+    i = gcode.find("; CONFIG_BLOCK_START")
+    if i < 0:
+        return gcode
+    j = gcode.find("; CONFIG_BLOCK_END", i)
+    block = gcode[i:j]
+    for k, v in want.items():
+        block = re.sub(rf"^; {re.escape(k)} = .*$", lambda m: f"; {k} = {v}", block, count=1, flags=re.M)
+    return gcode[:i] + block + gcode[j:]
+
+
+_M73 = re.compile(r"^M73 P(\d+) R(\d+)")
+_HDR = re.compile(r"^; model printing time: (.*?); total estimated time: (.*)$", re.M)
+
+
+def _hms(s: float) -> str:
+    s = int(round(s))
+    d, s = divmod(s, 86400)
+    h, s = divmod(s, 3600)
+    m, s = divmod(s, 60)
+    return (f"{d}d " if d else "") + (f"{h}h " if h or d else "") + f"{m}m {s}s"
+
+
+def _secs(t: str) -> float:
+    return sum(float(n) * {"d": 86400, "h": 3600, "m": 60, "s": 1}[u] for n, u in re.findall(r"(\d+)([dhms])", t))
+
+
+def _retime(old: str, new: str, kin_old: dict, kin_new: dict) -> str:
+    """Progress (M73 P R) and the header's print time after the change: the old values shifted
+    by what the motion model says the change adds or saves from that point on."""
+    def cum(gcode, kin):
+        n = gcode.count("\n") + 2
+        acc = [0.0] * n
+        for s in kin["segments"]:
+            if 0 <= s.line < n:
+                acc[s.line] += s.seg_time
+        t, out = 0.0, []
+        for x in acc:
+            t += x
+            out.append(t)
+        return out
+    co, cn = cum(old, kin_old), cum(new, kin_new)
+    to, tn = co[-1], cn[-1]
+    lo, ln_ = old.splitlines(), new.splitlines()
+    io = [i for i, l in enumerate(lo) if _M73.match(l)]
+    inew = [i for i, l in enumerate(ln_) if _M73.match(l)]
+    if len(io) == len(inew) and io:
+        r0 = None
+        for a, b in zip(io, inew):
+            m = _M73.match(lo[a])
+            r = max(0.0, int(m.group(2)) + ((tn - cn[b]) - (to - co[a])) / 60.0)
+            r0 = r if r0 is None else r0
+            p = int(round(100.0 * (1.0 - r / r0))) if r0 else int(m.group(1))
+            ln_[b] = _M73.sub(f"M73 P{max(0, min(100, p))} R{int(round(r))}", ln_[b], count=1)
+    out = "\n".join(ln_) + ("\n" if new.endswith("\n") else "")
+    dt = tn - to
+    return _HDR.sub(lambda m: f"; model printing time: {_hms(_secs(m.group(1)) + dt)}; "
+                              f"total estimated time: {_hms(_secs(m.group(2)) + dt)}", out, count=1)
+
+
+def settle(gcode: str, cfg: dict | None = None, kin: dict | None = None, max_time_increase: float = 0.10,
+           dq_max: float = DQDT_MAX, rounds: int = 4) -> tuple[str, dict]:
+    """The recommendations applied to the G-code, as a slice with them would come out: wall
+    speed, accelerations, cooling time and fan (gcode_settings.apply redoes Orca's cooling
+    slowdown and fan). The pick is re-made on the result until it holds, the way two slices with
+    the recommendations settle (55 -> 65 -> 65 on the cube), in one go. Returns (gcode, report)."""
+    cfg = cfg if cfg is not None else parse_config(gcode)
+    kin = kin if kin is not None else gk.compute_kinematics(gcode, cfg)
+    a = analyze(gcode, cfg, kin, max_time_increase=max_time_increase, dq_max=dq_max)
+    ext = (a.get("nozzles") or [{"extruder": 1}])[0]["extruder"] - 1
+    base = for_nozzle(cfg, ext)
+    vals: dict = {}
+    seen = set()
+    report = {"rounds": [], "time_before_s": kin["summary"]["total_time_s"], "values": {}}
+    out, kin_out, cur = gcode, kin, cfg
+    for _ in range(rounds):
+        recs = recommend(a, cur)
+        step = {r["key"]: r["new"] for r in recs if str(vals.get(r["key"])) != str(r["new"])}
+        sig = tuple(sorted({**vals, **step}.items()))
+        if not step or sig in seen:
+            break
+        seen.add(sig)
+        vals.update(step)
+        report["rounds"].append(step)
+        out, rep = gs.apply(gcode, base, vals)
+        cur = _with_values(cfg, vals, ext)
+        kin_out = gk.compute_kinematics(out, cur)
+        a = analyze(out, cur, kin_out, max_time_increase=max_time_increase, dq_max=dq_max)
+        report["apply"] = {k: v for k, v in rep.items() if k != "layers"}
+    if not vals:
+        report.update(time_after_s=report["time_before_s"], lines_changed=0)
+        return gcode, report
+    report["values"] = vals
+    report["groups"] = {k: {"cv": g["cv"]} for k, g in a["groups"].items()}
+    report["time_after_s"] = kin_out["summary"]["total_time_s"]
+    report["lines_changed"] = report["apply"]["lines_changed"]
+    nl = "\r\n" if "\r\n" in gcode[:4096] else "\n"
+    out = _retime(gcode.replace("\r\n", "\n"), out.replace("\r\n", "\n"), kin, kin_out)
+    out = _rewrite_config(out, cur, vals)
+    parts = ", ".join(f"{k}={v}" for k, v in vals.items())
+    dt = (report["time_after_s"] - report["time_before_s"]) / 60
+    # not "; even_speed:" (capped walls, analyze reads them as edited): a settled G-code reads
+    # like a slice with these values, its config block says so
+    line = f"; even_speed_settled: {parts}; time {dt:+.1f} min"
+    if out.startswith("; HEADER_BLOCK_START"):
+        i = out.find("\n") + 1
+        out = out[:i] + line + "\n" + out[i:]
+    else:
+        out = line + "\n" + out
+    return (out.replace("\n", nl) if nl != "\n" else out), report
+
+
+def settle_summary(report: dict) -> str:
+    if not report.get("values"):
+        return "nothing to change"
+    v = report["values"]
+    dt = (report["time_after_s"] - report["time_before_s"]) / 60
+    spread = ", ".join(f"{k} {g['cv']:g}%" for k, g in report.get("groups", {}).items())
+    return (f"applied {', '.join(f'{k} {x}' for k, x in v.items())} in {len(report['rounds'])} round(s); "
+            f"wall speed spread {spread}; time {dt:+.1f} min")
 
 
 def _stamp(gcode: str, report: dict, nl: str) -> str:
