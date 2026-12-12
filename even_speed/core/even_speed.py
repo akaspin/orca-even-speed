@@ -33,6 +33,8 @@ BAND_MM = 10.0
 CV_GOAL = 12.0             # <12% = even (docs/rules.md, "How to read the numbers")
 CV_SOFT = 25.0             # >25% = banding likely
 SLOWED = 0.95              # layer feedrate < 95% of the usual one = slowed by cooling
+COOL_BAND = 1.35           # a layer the cooling slowdown stretched: its time within 1.35 x slow_down_layer_time
+                           # (the planner's layer time runs up to ~25% longer than the slicer's own)
 FLOW_HEADROOM = 0.85       # wall flow peak above 85% of the filament's max = little margin (docs/rules.md)
 ACCEL_STEP = 500.0
 ACCEL_MIN = 1000.0
@@ -164,11 +166,25 @@ def _layer_ref(segs) -> dict:
     return {k: _wquant(v, 0.9) for k, v in by.items()}
 
 
-def _steady(segs):
+def _steady(segs, pace=None):
     """The wall without the pieces the slicer slows on purpose (overhangs, bridges): F well
-    below the usual feedrate of their layer. Those are not banding and no cap should chase them."""
+    below the usual feedrate of their layer (pace, default _layer_ref). Those are not banding and
+    no cap should chase them."""
+    ref = pace if pace is not None else _layer_ref(segs)
+    return [s for s in segs if s.v_target >= SLOWED * ref.get(s.layer, 0.0)]
+
+
+def _pace(segs, unslowed, layer_times, sdl):
+    """The feedrate each layer's wall pieces are compared with. A layer slow because the cooling
+    slowdown stretched it (its time sits near slow_down_layer_time): its own usual feedrate. A layer
+    slow for another reason (mostly overhang pieces and the speed transitions the slicer puts
+    around them, smooth_speed_discontinuity_area; measured: the same F with the cooling slowdown
+    off): the wall speed, so those pieces count as slowed on purpose. sdl 0: no cooling slowdown."""
     ref = _layer_ref(segs)
-    return [s for s in segs if s.v_target >= SLOWED * ref[s.layer]]
+    if not unslowed:
+        return ref
+    return {la: r if (r >= SLOWED * unslowed or (sdl and layer_times.get(la, 0.0) <= COOL_BAND * sdl))
+            else unslowed for la, r in ref.items()}
 
 
 def _mm3_per_mm(segs) -> float:
@@ -177,12 +193,13 @@ def _mm3_per_mm(segs) -> float:
     return statistics.median(v) if v else 0.0
 
 
-def _group_stats(segs, cfg_speed, max_vol=None, flow_ratio=1.0, edited=False):
+def _group_stats(segs, cfg_speed, max_vol=None, flow_ratio=1.0, edited=False, layer_times=None, sdl=None):
+    """layer_times / sdl: tell the cooling slowdown from layers slow for other reasons (_pace).
+    Without them every slow layer counts as cooled. The layer pace goes back under "_pace"."""
     all_len = sum(s.length for s in segs)
-    segs = _steady(segs)
-    vp = [s.v_peak for s in segs]
+    full = segs
     meds = sorted(_layer_ref(segs).values())
-    xs = _mm3_per_mm(segs)
+    xs = _mm3_per_mm(_steady(segs))
     # a slowed layer: its median feedrate is well below the speed the slicer would give the wall
     # without cooling: the config speed, cut by the filament's max volumetric speed (the slicer
     # divides by the line's section without the flow ratio, E carries it). After our own edit F is
@@ -194,7 +211,13 @@ def _group_stats(segs, cfg_speed, max_vol=None, flow_ratio=1.0, edited=False):
             ref = min(ref, max_vol / (xs / (flow_ratio or 1.0)))
     if ref is None:
         ref = meds[min(len(meds) - 1, int(0.9 * len(meds)))]
-    slowed_meds = [m for m in meds if m < SLOWED * ref]
+    pace = _pace(full, ref, layer_times, sdl) if layer_times is not None else _layer_ref(full)
+    segs = _steady(full, pace)
+    if not segs:                      # every piece below the wall speed: nothing to compare with
+        pace = _layer_ref(full)
+        segs = _steady(full, pace)
+    vp = [s.v_peak for s in segs]
+    slowed_meds = [m for m in pace.values() if m < SLOWED * ref]
     slowed = len(slowed_meds)
     length = sum(s.length for s in segs)
     reach = sum(s.length for s in segs if s.v_peak >= 0.95 * s.v_target) / length if length else 0.0
@@ -207,7 +230,7 @@ def _group_stats(segs, cfg_speed, max_vol=None, flow_ratio=1.0, edited=False):
         "actual_wmedian": round(_wquant([(s.v_peak, s.length) for s in segs], 0.5), 1),
         "cv": round(_cv(vp), 1),
         "reach": round(reach * 100, 1),
-        "layers": len(meds),
+        "layers": len(pace),
         "slowed_on_purpose_pct": round((1 - length / all_len) * 100, 1) if all_len else 0.0,
         "layers_slowed": slowed,
         "slowed_to": round(min(slowed_meds), 1) if slowed_meds else None,
@@ -216,6 +239,7 @@ def _group_stats(segs, cfg_speed, max_vol=None, flow_ratio=1.0, edited=False):
         "flow_p95": round(_wquant([(s.flow, s.length) for s in segs], 0.95), 2),
         "max_vol": max_vol,
         "verdict": _verdict(_cv(vp)),
+        "_pace": pace,
     }
 
 
@@ -250,14 +274,18 @@ def analyze(gcode: str, cfg: dict | None = None, kin: dict | None = None,
     slots = filament_slots(gcode) or [t + 1 for t in sorted({t for _, t in groups})]
     out = {"total_time_s": kin["summary"]["total_time_s"], "groups": {}, "bands": {},
            "filaments": {sl: _str(cfg, "filament_type", sl - 1).strip('"').upper() for sl in slots}}
+    paces: dict = {}
     for (k, t), ss in sorted(groups.items()):
         key = f"{k}/T{t}"
+        sdl = (_num(cfg, "slow_down_layer_time", t) or 0.0) if (_num(cfg, "slow_down_for_layer_cooling", t, 1) or 0) else 0.0
         out["groups"][key] = _group_stats(ss, _num(cfg, f"{k}_wall_speed", t),
                                           _num(cfg, "filament_max_volumetric_speed", t),
-                                          _num(cfg, "filament_flow_ratio", t, 1.0), edited)
+                                          _num(cfg, "filament_flow_ratio", t, 1.0), edited,
+                                          kin["layer_times"], sdl)
+        paces[key] = out["groups"][key].pop("_pace")
         if k == "outer":
             out["bands"][key] = _bands(ss)
-            st = _steady(ss)
+            st = _steady(ss, paces[key])
             cap, cv, dt = _pick_cap(st, out["total_time_s"] * max_time_increase,
                                     statistics.median(s.v_target for s in st))
             out["groups"][key].update(cap=cap, cap_cv=round(cv, 1), cap_dt_s=round(dt, 1))
@@ -285,26 +313,27 @@ def analyze(gcode: str, cfg: dict | None = None, kin: dict | None = None,
             _capped_time(s, v) - s.seg_time for ss in groups.values() for s in ss
             if s.v_peak > v or s.v_enter > v or s.v_exit > v), 1)}
     if preset_rules and not edited and _abs_like(out["filaments"]):
-        js = _joint(groups, gs, kin, cfg, limits, dq_max)
+        js = _joint(groups, gs, paces, kin, cfg, limits, dq_max)
         if js:
             out["walls_speed"] = js
     outer = [ss for (k, _), ss in groups.items() if k == "outer"]
     if outer:
         v = out.get("walls_speed", {}).get("speed") or max(s.v_target for ss in outer for s in ss)
-        out["accel"] = _accel_for([s for ss in outer for s in _steady(ss)], v, cfg,
+        out["accel"] = _accel_for([s for (k, t), ss in groups.items() if k == "outer"
+                                    for s in _steady(ss, paces[f"{k}/T{t}"])], v, cfg,
                                    out["total_time_s"] * 0.02)
     lt = sorted(kin["layer_times"].values())
     out["layer_time"] = {"min": round(lt[0], 1) if lt else 0, "median": round(lt[len(lt) // 2], 1) if lt else 0}
     return out
 
 
-def _joint(groups, gs, kin, cfg, limits, dq_max):
+def _joint(groups, gs, paces, kin, cfg, limits, dq_max):
     """walls_speed for ABS/ASA: speed and outer wall acceleration picked together (_joint_for),
     on the walls without the cooling slowdown (recommend lowers slow_down_layer_time to 5 s)."""
     outer, inner, factor = [], [], {}
     for (k, t), ss in groups.items():
         g = gs[f"{k}/T{t}"]
-        segs, f = _unslow(ss, g["unslowed_speed"])
+        segs, f = _unslow(ss, g["unslowed_speed"], paces[f"{k}/T{t}"])
         (outer if k == "outer" else inner).extend(segs)
         for la, x in f.items():
             factor[la] = max(factor.get(la, 1.0), x)
@@ -473,12 +502,12 @@ def _runs(segs):
     return runs
 
 
-def _unslow(segs, unslowed):
+def _unslow(segs, unslowed, pace=None):
     """The wall free to run at any wall speed: its usual pieces get no set feedrate of their own
     (the wall speed being tried caps them); the pieces the slicer slows on purpose keep theirs,
     back up by the cooling factor on a layer the cooling slowed. Returns (segs, {layer: factor}),
     factor = unslowed / the layer's usual feedrate on the slowed layers."""
-    ref = _layer_ref(segs)
+    ref = pace if pace is not None else _layer_ref(segs)
     k = {la: unslowed / r for la, r in ref.items() if r and r < SLOWED * unslowed}
     out = []
     for s in segs:
@@ -527,7 +556,7 @@ def _joint_for(outer, inner, layer_times, cfg, v_top, dq_max, layer_floor):
                         o_new.append(x)
                         ramp += min(x.length, (2 * x.v_peak ** 2 - x.v_enter ** 2 - x.v_exit ** 2) / (2 * acc))
                         length += x.length
-        m = {"cv": _wcv((x.v_peak, x.length) for x in _steady(o_new)), "ramp": ramp / length * 100 if length else 0.0,
+        m = {"cv": _wcv((x.v_peak, x.length) for x in _steady(o_new, {x.layer: v for x in o_new})), "ramp": ramp / length * 100 if length else 0.0,
              "wall_s": sum(lt.values()), "lt": lt}
         memo[v] = m
         return m

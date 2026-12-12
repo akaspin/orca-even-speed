@@ -156,6 +156,37 @@ Measured on two ABS parts (H2D, 0.20mm Standard, Bambu ABS), checked by slicing 
 | 30 mm cube, Ø14 hole | 200 / 5000, 34.0 min, 148 of 149 layers slowed | 1st pass 60 / 4000 (24.3 min, 0 slowed), 2nd pass 70 / 4000 | 70 / 4000: 22.8 min, 0 slowed, 5 % ramping |
 | 78 mm oval with a wave | 200 / 5000, 30.0 min, spread 32 % | 55 / 4000 from any slice | 33.2 min, spread by length 6 %, 17 % ramping, 0 slowed |
 
+Seven ABS parts, sliced in Bambu Studio three times each (stock, with the first and with the
+second pass of suggestions). The spread the pick predicts and the real slice at the pick agree on
+every part (spread by length, the slicer's own slowdowns left out):
+
+| Part | Stock: walls, time, spread | Picked (2nd pass) | Time | Spread predicted / real |
+|---|---|---|---|---|
+| 30 mm cube, Ø14 hole | 200 / 5000, 34.0 min, 28 % | 70 / 4000 | 22.9 min | 0.5 / 0.5 % |
+| 78 mm oval with a wave | 200 / 5000, 30.0 min, 24 % | 55 / 4000 | 33.2 min | 6.2 / 6.1 % |
+| 15 mm PTFE tube holder, 5 mm tall | 200 / 5000, 5.7 min, 4 % | 50 / 4000 | 3.7 min | 3.6 / 3.6 % |
+| 48 mm brake bleed spacer | 200 / 5000, 27.5 min, 9 % | 45 / 4000 | 17.9 min | 2.9 / 2.9 % |
+| 100 mm rounded body | 200 / 5000, 27.1 min, 22 % | 110 / 4000 | 29.0 min | 8.2 / 7.8 % |
+| 84×126 mm thin grid plate, 4 mm | 200 / 5000, 11.6 min, 12 % | 175 / 4000 | 13.2 min | 11.9 / 11.9 % |
+| 92 mm spool adapter, 60 mm tall | 200 / 5000, 80.3 min, 13 % | 100 / 4000 | 95.4 min | 11.4 / 11.4 % |
+
+Every part settles by the second pass, with no layer slowed for cooling. The time goes down where
+the stock slice was slowed for cooling and up where the walls had to slow down to stay even
+(the default acceleration 8000 → 4000 costs time too). Run time of the pick: under 1 s for small
+parts, 6 s for the oval, 15 s for the 296-layer spool adapter.
+
+"Max flow change" 150 / 300 / 600 mm³/s² gives the outer wall acceleration 2000 / 4000 / 8000
+and, mostly, slower / faster walls: the oval 45 / 55 / 70, the spool adapter 70 / 100 / 130,
+the grid plate 135 / 175 / 205 mm/s.
+
+**A slow layer is not always the cooling slowdown.** Bambu Studio slows the wall pieces over
+overhangs and smooths the speed around them (`smooth_speed_discontinuity_area`, on by default,
+GCode.cpp `smooth_speed_discontinuity_area`): on the rounded body's underside 52 % of the outer
+wall runs at 36–86 mm/s while the wall speed is 110, with the same feedrates when the cooling
+slowdown is off. Even Speed counts a layer as slowed for cooling only when its time sits near
+`slow_down_layer_time` (within 1.35×); on any other slow layer the slow pieces count as slowed
+on purpose, and the wall speed is not dragged down to them.
+
 The first pass works from a slice slowed by cooling and guesses the unslowed layer time from
 the configured line speeds; it lands below the threshold. Slicing again with the suggested
 settings and running the plugin once more moves the speed up to where it settles (the cube:

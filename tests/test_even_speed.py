@@ -248,3 +248,16 @@ def test_wcv_ignores_how_the_wall_is_cut():
     whole = [(100.0, 10.0), (50.0, 10.0)]
     cut = [(100.0, 1.0)] * 10 + [(50.0, 10.0)]
     assert abs(es._wcv(whole) - es._wcv(cut)) < 1e-9
+
+
+def test_slow_layer_far_from_cooling_time_is_not_cooling():
+    # every other layer at 100 mm/s instead of 200: with the layers near slow_down_layer_time it is
+    # the cooling slowdown; with layers far longer than it (here 1 s) it is the slicer's own
+    # slowdown (overhangs, speed transitions) and no cooling limit comes from it
+    g = make_gcode("PETG", layers=8, wall_f=[6000, 12000])
+    a = es.analyze(g, es.parse_config(g))
+    assert a["groups"]["outer/T0"]["layers_slowed"] > 0 and "cooling" in a["walls_speed"]["limits"]
+    g = g.replace("; slow_down_layer_time = 12,12", "; slow_down_layer_time = 1,1")
+    a = es.analyze(g, es.parse_config(g))
+    assert a["groups"]["outer/T0"]["layers_slowed"] == 0
+    assert "cooling" not in a.get("walls_speed", {}).get("limits", {})
