@@ -36,16 +36,26 @@ value, why.
 
 ![Optimize settings](docs/img/es-optimize.png)
 
-For ABS and ASA it suggests:
+For any material it suggests one speed for the outer and inner walls, the lowest of:
 
-- one speed for the outer and inner walls, the reachable one;
+- the speed the printer really reaches on the outer wall;
+- the speed at which the wall flow stays under 85 % of the filament's max volumetric speed;
+- the speed the cooling slowdown already takes the walls to, so it stops changing them with
+  height.
+
+It brings the overhang speeds down to the wall speed: the slicer uses them in place of the
+wall speed, even when they are faster. For the outer wall acceleration it suggests the lowest one that keeps the wall as even, found
+by re-running the motion model on the slice.
+
+ABS and ASA get the measured ranges instead:
+
 - `slow_down_layer_time` 5 s, so that only tiny layers are slowed down;
 - `fan_max_speed` = `fan_min_speed`, so the fan does not change with height;
 - accelerations: default 3000-4000, outer wall 2000-2500, inner wall not 0.
 
-Each rule and the measurements behind it are in [docs/rules.md](docs/rules.md). For other
-materials the window shows the analysis only. Apply writes the ticked rows into the process and
-filament presets and leaves them unsaved: save them yourself and slice again.
+Each rule and the measurements behind it are in [docs/rules.md](docs/rules.md). Apply writes the
+ticked rows into the process and filament presets and leaves them unsaved: save them yourself
+and slice again.
 
 ## Requirements
 

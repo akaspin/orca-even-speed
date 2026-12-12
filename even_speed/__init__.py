@@ -64,7 +64,7 @@ def _core():
 
 
 _DEFAULTS = {"equalize": True,            # cap the wall feedrate in the G-code
-             "walls": "outer",            # "outer" or "outer,inner"
+             "walls": "outer,inner",      # "outer" or "outer,inner"
              "max_time_increase": 10.0}   # %, budget for the slowdown
 _LAST = {}                                # last analysis in this session (also on disk)
 

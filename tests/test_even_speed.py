@@ -24,14 +24,18 @@ CFG = """; CONFIG_BLOCK_START
 ; outer_wall_acceleration = 3000,3000
 ; inner_wall_acceleration = 0,0
 ; machine_max_jerk_x = 9,9
+; filament_max_volumetric_speed = {mv},{mv}
+; enable_overhang_speed = 1,1
+; overhang_2_4_speed = 50,50
+; overhang_3_4_speed = 30,30
 ; machine_max_jerk_y = 9,9
 ; filament_settings_id = "Bambu ABS @BBL H2D";"Bambu ABS @BBL H2D"
 ; CONFIG_BLOCK_END
 """
 
 
-def _loop(cx, cy, z, e_mm=0.05):
-    out = ["; FEATURE: Outer wall", "M204 S3000", "G1 X%.3f Y%.3f F12000" % (cx, cy)]
+def _loop(cx, cy, z, e_mm=0.05, f=12000):
+    out = ["; FEATURE: Outer wall", "M204 S3000", "G1 X%.3f Y%.3f F%d" % (cx, cy, f)]
     x, y = cx, cy
     for dx, dy in ((40, 0), (0, 40)):                       # two long edges, reach F
         x, y = x + dx, y + dy
@@ -48,16 +52,17 @@ def _loop(cx, cy, z, e_mm=0.05):
     return out
 
 
-def make_gcode(ft="ABS", layers=4):
+def make_gcode(ft="ABS", layers=4, wall_f=12000, mv=100):
     g = ["; HEADER_BLOCK_START", "; HEADER_BLOCK_END", "M83", "G1 Z0.2 F600"]
     for L in range(layers):
         z = 0.2 * (L + 1)
         g += ["; CHANGE_LAYER", "G1 Z%.2f F600" % z, "M106 S100"]
-        g += _loop(50, 50, z)
+        wf = wall_f[L % len(wall_f)] if isinstance(wall_f, (list, tuple)) else wall_f
+        g += _loop(50, 50, z, f=wf if L else 12000)
         g += ["; FEATURE: Inner wall", "G1 X60 Y60 F12000", "G1 X90 Y60 E1.5", "G1 X90 Y90 E1.5"]
         g += ["; FEATURE: Anchor", "G1 X10 Y10 F1800", "G1 X10 Y20 E0.5", "G1 X12 Y20 E0.1"]
         g += ["G1 X100 Y100 F30000"]                        # travel, F restored
-    return "\n".join(g) + "\n" + CFG.format(ft=ft)
+    return "\n".join(g) + "\n" + CFG.format(ft=ft, mv=mv)
 
 
 def eff_f(lines):
@@ -154,4 +159,60 @@ def test_recommend_abs_only_and_values():
     assert all(r["source"] for r in recs.values())
     g = make_gcode("PLA")
     cfg = es.parse_config(g)
-    assert es.recommend(es.analyze(g, cfg), cfg) == []
+    recs = {r["key"]: r for r in es.recommend(es.analyze(g, cfg), cfg)}
+    assert recs["outer_wall_speed"]["new"] == recs["inner_wall_speed"]["new"]
+    assert not {"slow_down_layer_time", "fan_max_speed", "default_acceleration", "inner_wall_acceleration"} & set(recs)
+
+
+def test_cooling_slowdown_on_every_layer_is_seen():
+    g = make_gcode("PETG", layers=6, wall_f=3000)            # walls at 50 mm/s, config 200
+    cfg = es.parse_config(g)
+    a = es.analyze(g, cfg)
+    o = a["groups"]["outer/T0"]
+    assert o["layers_slowed"] == 5 and o["slowed_to"] == 50.0   # first layer left out
+    assert a["walls_speed"]["limits"]["cooling"] == 50.0
+    assert not o.get("cap")                                     # no cap at or above the set 50
+    recs = {r["key"]: r for r in es.recommend(a, cfg)}
+    assert recs["outer_wall_speed"]["new"] == "50" and "cooling-walls" in recs["outer_wall_speed"]["source"]
+
+
+def test_flow_headroom_limits_wall_speed():
+    g = make_gcode("PC", mv=20)
+    cfg = es.parse_config(g)
+    a = es.analyze(g, cfg)
+    lim = a["walls_speed"]["limits"]["flow"]
+    xs = a["groups"]["outer/T0"]["mm3_per_mm"]
+    assert abs(lim - es.FLOW_HEADROOM * 20 / xs) < 0.01 * lim
+    assert any("flow-headroom" in r["source"] for r in es.recommend(a, cfg))
+
+
+def test_accel_suggestion_only_lowers_and_not_for_abs():
+    g = make_gcode("PLA")
+    cfg = es.parse_config(g)
+    a = es.analyze(g, cfg)
+    acc = a["accel"]
+    assert acc["current"] == 3000
+    if acc["suggest"]:
+        assert acc["suggest"] <= 2000 and acc["cv_at"] <= acc["cv"] + 2.0
+    g = make_gcode("ABS")
+    cfg = es.parse_config(g)
+    recs = es.recommend(es.analyze(g, cfg), cfg)
+    assert not any("acceleration-from-the-slice" in r["source"] for r in recs)
+
+
+def test_overhang_speeds_not_above_walls():
+    g = make_gcode("PETG", layers=6, wall_f=1200)            # walls at 20 mm/s
+    cfg = es.parse_config(g)
+    recs = {r["key"]: r for r in es.recommend(es.analyze(g, cfg), cfg)}
+    v = recs["outer_wall_speed"]["new"]
+    assert recs["overhang_2_4_speed"]["new"] == v and recs["overhang_3_4_speed"]["new"] == v
+    assert "overhang-speeds" in recs["overhang_2_4_speed"]["source"]
+
+
+def test_equalize_evens_cooling_slowdown_by_height():
+    g = make_gcode("ABS", layers=8, wall_f=[3000, 6000])     # every other layer slowed, 50 vs 100
+    out, rep = es.equalize(g, walls=("outer",), max_time_increase=0.5)
+    assert rep["walls_speed"] <= 50
+    segs = gk.compute_kinematics(out, es.parse_config(out))["segments"]
+    fs = {round(s.v_target) for s in segs if s.e > 0 and s.feature.strip() == "Outer wall" and s.layer > 1}
+    assert max(fs) <= 50
