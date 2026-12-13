@@ -16,9 +16,29 @@ you get the same G-code as slicing again with those settings, without slicing ag
 |---|---|
 | ![Before](docs/img/es-before.png) | ![After](docs/img/es-after.png) |
 
-OrcaSlicer's Actual Speed view of an ABS part with a wavy wall, Bambu Lab H2D, stock
-"0.20mm Standard" process. Before: outer wall set to 200 mm/s, prints at 104 mm/s on average,
-speed spread 30 %. After: capped at 60 mm/s, speed spread 11 %, 2 minutes longer.
+OrcaSlicer's Actual Speed view of a 30 mm test cube in Bambu ABS, Bambu Lab H2D, stock
+"0.20mm Standard" process. Before: the ABS profile's 12 s minimum layer time slows some layers and
+not others, so the walls print at 39 to 199 mm/s depending on the height. After: Even Speed set the
+walls to 65 mm/s, the accelerations to 4000 and the minimum layer time to 5 s; 10.9 minutes shorter.
+
+## Five filaments
+
+![Five filaments](docs/img/es-filaments.png)
+
+The same cube cut at mid-height, sliced in OrcaSlicer 2.5.3 with the plugin's default settings.
+OrcaSlicer fits the colour scale to each file, so compare the colours by the legend. OrcaSlicer
+keeps the print time it estimated before the plugin edited the G-code, so its time panel is hidden
+here; the times below come from the G-code.
+
+| Filament | What Even Speed set | Print time |
+|---|---|---|
+| Bambu ABS | walls 65 mm/s, accelerations 4000, minimum layer time 5 s | -10.9 min |
+| Generic ASA | walls 130 mm/s; accelerations kept as sliced, lowering them would go over the time limit | +0.8 min |
+| Bambu PLA Basic | walls 95 mm/s, overhangs 20 mm/s | +1.4 min |
+| Generic PETG HF | walls 15 mm/s, overhangs 10 mm/s, outer wall acceleration 1000 | +1.2 min |
+| Bambu TPU 95A HF | walls 65 mm/s, overhangs 10 mm/s, outer wall acceleration 1000 | +2.1 min |
+
+Measurements on six parts per filament: [docs/rules.md](docs/rules.md).
 
 ## Two parts
 
@@ -133,3 +153,7 @@ slowdown will apply when you slice with them).
 ## Tests
 
     python3 -m pytest tests
+
+## License
+
+MIT, see [LICENSE](LICENSE).
