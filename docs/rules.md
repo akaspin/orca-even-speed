@@ -44,7 +44,7 @@ curve is smooth, with no knee:
 
 90 % of the outer wall segments there are shorter than 1 mm, so no per-segment trick helps:
 only a common cap does. In the G-code Even Speed applies that cap to each wall line (the
-feedrate is only ever lowered, and restored after the wall); in the preset it recommends it as
+feedrate is only ever lowered, and restored after the wall); the pick sets it as
 `outer_wall_speed` = `inner_wall_speed`.
 
 ## Cooling {#cooling}
@@ -56,7 +56,7 @@ catches only tiny layers (5 s; Bambu's generic ABS uses 3 s). The part-cooling f
 through the fan range: for ABS keep `fan_max_speed` = `fan_min_speed`, so the fan does not change
 with layer time.
 
-These two settings are recommended only for ABS and ASA: the values come from ABS work. For
+These two settings are changed only for ABS and ASA: the values come from ABS work. For
 other materials the slowdown is handled through the wall speed (next section).
 
 ## Walls and the cooling slowdown {#cooling-walls}
@@ -111,10 +111,10 @@ The rule: no overhang speed above the wall speed.
 
 For materials without measured acceleration ranges, Even Speed does not guess them. Once the
 wall speed is known, it re-runs the motion model on the outer wall with lower accelerations
-(steps of 500 mm/s², from 1000) and suggests the lowest one at which the wall stays as even as
+(steps of 500 mm/s², from 1000) and picks the lowest one at which the wall stays as even as
 now (speed spread within 2 points) and the time stays within 2 % of the print. A lower
 acceleration means the flow in the nozzle changes more slowly when the head speeds up and
-slows down. It is suggested only when it saves at least 1000 mm/s². The model plans the wall
+slows down. It is lowered only when it saves at least 1000 mm/s². The model plans the wall
 lines without their joins to other lines, so the result is an estimate.
 
 ## Speed and acceleration together (ABS, ASA) {#speed-and-acceleration-together}
@@ -161,7 +161,7 @@ Measured on two ABS parts (H2D, 0.20mm Standard, Bambu ABS), checked by slicing 
 | 78 mm oval with a wave | 200 / 5000, 30.0 min, spread 32 % | 55 / 4000 from any slice | 33.2 min, spread by length 6 %, 17 % ramping, 0 slowed |
 
 Seven ABS parts, sliced in Bambu Studio three times each (stock, with the first and with the
-second pass of suggestions). The spread the pick predicts and the real slice at the pick agree on
+second pass of the pick). The spread the pick predicts and the real slice at the pick agree on
 every part (spread by length, the slicer's own slowdowns left out):
 
 | Part | Stock: walls, time, spread | Picked (2nd pass) | Time | Spread predicted / real |
@@ -206,7 +206,7 @@ slowdown is off. Even Speed counts a layer as slowed for cooling only when its t
 on purpose, and the wall speed is not dragged down to them.
 
 The first pass works from a slice slowed by cooling and guesses the unslowed layer time from
-the configured line speeds; it lands below the threshold. Slicing again with the suggested
+the configured line speeds; it lands below the threshold. Slicing again with the picked
 settings and running the plugin once more moves the speed up to where it settles (the cube:
 200 → 60 → 70 → 70).
 
@@ -224,7 +224,7 @@ filament. 300 mm³/s² is a starting point, not a measurement: a test print sett
 
 ## Settings applied to the G-code {#settings-in-gcode}
 
-The slicing step does not stop at suggesting settings: it applies them to the G-code, the way
+The slicing step does not stop at picking settings: it applies them to the G-code, the way
 OrcaSlicer 2.5.3 would have sliced with them (`CoolingBuffer.cpp`, the cooling slowdown and the
 fan of each layer):
 
@@ -251,7 +251,7 @@ fan of each layer):
 - **Fan.** The part fan of a layer is recomputed from its new time: max below
   `slow_down_layer_time`, min above `fan_cooling_layer_time`, linear between. Layers whose time
   and fan settings did not change keep the slicer's value.
-- **Until it holds.** The pick runs again on the result; two slices with the suggestions on the
+- **Until it holds.** The pick runs again on the result; two slices with the picked values on the
   test cube give 55, then 65 mm/s, the G-code step gets 65 in one go.
 - The print time in the header and in the progress lines (`M73`) is shifted by what the
   motion model says the change adds or saves; the config block gets the new values.
@@ -268,7 +268,7 @@ the G-code step against OrcaSlicer slicing again with the values the step applie
 | PETG | 10 % | 72.6 -> 10.4 % | 72.0 -> 4.9 % | within 0.2 | within 1.3 % |
 | TPU | 10 % | 28.8 -> 8.1 % | 26.0 -> 4.9 % | within 0.4 | within 1.4 % |
 
-No part went over the time limit. Where the suggested walls would have cost more (PLA, PETG and
+No part went over the time limit. Where the picked walls would have cost more (PLA, PETG and
 TPU parts whose layers are mostly stretched by cooling, ASA with accelerations lowered to 4000),
 the walls were raised or the accelerations kept as sliced. A part already even when sliced can end
 a little less even (ABS gridfinity baseplate 8.2 -> 9.6 %), still under the 12 % goal. The one
@@ -278,4 +278,4 @@ the G-code step 55; same layer times).
 
 In OrcaSlicer itself (Docker, the plugin in the process's pipeline) the test cube comes out at
 65 mm/s, accelerations 4000, outer spread 0.4 %, header time 23 min 7 s against 23 min 11 s of a
-slice with the suggestions.
+slice with the picked values.

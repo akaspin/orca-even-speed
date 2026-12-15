@@ -40,13 +40,13 @@ here; the times below come from the G-code.
 
 Measurements on six parts per filament: [docs/rules.md](docs/rules.md).
 
-## Two parts
+## How it works
 
-**Even Speed**, a slicing pipeline step. After the G-code is written it measures, for every
+Even Speed is a slicing pipeline step. After the G-code is written it measures, for every
 wall type, the set and the actual speed and the speed spread (how much the actual speed varies
-from segment to segment): over 25 % banding is likely, 12-25 % soft, under 12 % even. When
-evening out is on, it applies the settings the Optimize settings button would suggest (below)
-to the G-code, the way OrcaSlicer would have sliced with them:
+from segment to segment): over 25 % banding is likely, 12-25 % soft, under 12 % even. Then it
+picks the settings that keep the walls even (below) and applies them to the G-code, the way
+OrcaSlicer would have sliced with them:
 
 - wall feedrates go to the new wall speed; pieces that were slower (overhangs, small loops)
   keep theirs, never above the new speed;
@@ -73,22 +73,20 @@ The cooling slowdown sets the wall speed only when its layers hold at least a qu
 length. A few short layers (a thin tip, marker dots on a cube) are slowed by Orca as usual and do
 not pull the whole wall down to their speed.
 
-**Optimize settings**, a button: Plugins -> even_speed -> the run icon on the Optimize settings
-row. It takes the analysis of the last slice and lists preset changes: setting, old and new
-value, why.
+The presets are never changed: the settings live only in the G-code.
 
-![Optimize settings](docs/img/es-optimize.png)
+## How the settings are picked
 
-For any material it suggests one speed for the outer and inner walls, the lowest of:
+For any material: one speed for the outer and inner walls, the lowest of:
 
 - the speed the printer really reaches on the outer wall;
 - the speed at which the wall flow stays under 85 % of the filament's max volumetric speed;
 - the speed the cooling slowdown already takes the walls to, so it stops changing them with
   height.
 
-It brings the overhang speeds down to the wall speed: the slicer uses them in place of the
-wall speed, even when they are faster. For the outer wall acceleration it suggests the lowest one that keeps the wall as even, found
-by re-running the motion model on the slice.
+The overhang speeds come down to the wall speed: the slicer uses them in place of the wall
+speed, even when they are faster. The outer wall acceleration is the lowest one that keeps the
+wall as even, found by re-running the motion model on the slice.
 
 ABS and ASA get the wall speed and the outer wall acceleration picked together: the highest
 acceleration at which the wall flow changes no faster than the "Max flow change" setting
@@ -100,14 +98,13 @@ gets short enough for the cooling slowdown. The speed may go up. Plus the measur
 - `fan_max_speed` = `fan_min_speed`, so the fan does not change with height;
 - accelerations: default 3000-4000, inner wall not 0.
 
-With evening out on, the G-code already has these values; Apply only puts them into the presets
-so the next slice starts from them.
+Each rule and the measurements behind it are in [docs/rules.md](docs/rules.md). On printers with
+several nozzles or nozzle types (H2D: Standard, High Flow, ...) the plugin reads the settings of
+the nozzle the part prints with.
 
-Each rule and the measurements behind it are in [docs/rules.md](docs/rules.md). Apply writes the
-ticked rows into the process and filament presets and leaves them unsaved: save them yourself
-and slice again. On printers with several nozzles or nozzle types (H2D: Standard, High Flow, ...)
-the presets keep one value per nozzle variant; the plugin reads the values of the nozzle the part
-printed with and writes only that nozzle's entries, the other variants keep theirs.
+Put the plugin on a stock slice. Copying its values into your presets and running it again is
+not needed: it measures the new slice from scratch and may pick a few mm/s differently, because
+the time limit counts from the slice it gets.
 
 ## Requirements
 
@@ -122,8 +119,8 @@ Plugins -> Install plugin.
 
 ## Use
 
-In the process settings, Others tab, add **Even Speed** to `slicing_pipeline_plugin`. Slice, check
-the Actual Speed view, then press Optimize settings if you want the presets changed too.
+In the process settings, Others tab, add **Even Speed** to `slicing_pipeline_plugin`. Slice and check
+the Actual Speed view.
 
 With [Curl Anchors](https://github.com/akaspin/orca-curl-anchors), list Curl Anchors first and
 Even Speed second, so the analysis sees the anchors.
@@ -136,8 +133,8 @@ Plugins -> even_speed -> Config, or Configure in the process's Plugin Configurat
 
 | Setting | Default | Meaning |
 |---|---|---|
-| Change the G-code | on | apply the settings to the G-code right after slicing; off = analysis and the button only |
-| What to change | all three | wall speed, accelerations, cooling (layer time for the slowdown and the fan); an unticked part stays as sliced and the button does not suggest it |
+| Change the G-code | on | apply the settings to the G-code right after slicing; off = only the analysis, in the slicing log |
+| What to change | all three | wall speed, accelerations, cooling (layer time for the slowdown and the fan); an unticked part stays as sliced |
 | Max extra print time | 10 % | checked on the result; over it, faster walls, then accelerations as sliced, otherwise nothing is applied |
 | Speed spread goal | 12 % | how even the outer wall speed must be; lower = more even and slower |
 | Wall speed range | 20-300 mm/s | the walls never go slower or faster than this |
@@ -147,8 +144,7 @@ Plugins -> even_speed -> Config, or Configure in the process's Plugin Configurat
 
 The defaults are what the rules in [docs/rules.md](docs/rules.md) were measured with; change them
 only for a reason. "Hidden lines first" is not something OrcaSlicer can slice: the G-code then
-differs from any slice, and the button still suggests the preset values (OrcaSlicer's own
-slowdown will apply when you slice with them).
+differs from any slice.
 
 ## Tests
 

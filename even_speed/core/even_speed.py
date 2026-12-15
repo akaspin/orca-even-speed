@@ -1018,8 +1018,8 @@ def settle(gcode: str, cfg: dict | None = None, kin: dict | None = None, max_tim
     slowdown and fan). The pick is re-made on the result until it holds, the way two slices with
     the recommendations settle (55 -> 65 -> 65 on the cube), in one go. Then the time limit is
     checked on the result itself: over it, the wall speed goes up in steps of 5 until it fits.
-    report["recs"]: the applied changes as recommend() rows against the original preset, for
-    the Optimize settings button. Returns (gcode, report)."""
+    report["recs"]: the applied changes as recommend() rows against the original preset.
+    Returns (gcode, report)."""
     tune = tune or Tune(max_time_increase=max_time_increase, dq_max=dq_max)
     cooling = tune.cooling if "cooling" in tune.apply else "orca"
     cfg = cfg if cfg is not None else parse_config(gcode)
