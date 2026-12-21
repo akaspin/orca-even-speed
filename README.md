@@ -127,6 +127,11 @@ itself, nothing to install besides it, no internet needed.
 
 ## Install
 
+From Orca Cloud: subscribe to [Even Speed](https://cloud.orcaslicer.com/app/plugins/plugin-hub/3d07405a-b2ca-4c34-a8df-91e220b78946),
+sign in to OrcaSlicer with the same account, File -> Plugins -> activate Even Speed, then step 3 below.
+
+From a file:
+
 1. Download `even_speed.whl` from the
    [latest release](https://github.com/akaspin/orca-even-speed/releases/latest).
 2. In OrcaSlicer: **File -> Plugins -> Install local plugin**, pick `even_speed.whl`.
