@@ -283,11 +283,17 @@ def _mk_seg(x0, y0, z0, x1, y1, z1, layer, feature, e, v_target, accel,
                fan=fan, temp=temp, width=width, retracted=retracted, tool=tool)
 
 
-def plan(segs: list[Seg], cfg: dict) -> None:
-    """Forward+backward trapezoidal planner. Fills v_enter/v_exit/v_peak/seg_time."""
-    jerk = (_cfg_arr0(cfg, "machine_max_jerk_x", 9.0),
+def jerk_of(cfg: dict) -> tuple:
+    return (_cfg_arr0(cfg, "machine_max_jerk_x", 9.0),
             _cfg_arr0(cfg, "machine_max_jerk_y", 9.0),
             _cfg_arr0(cfg, "machine_max_jerk_z", 3.0))
+
+
+def plan(segs: list[Seg], cfg: dict, jerk: tuple | None = None) -> None:
+    """Forward+backward trapezoidal planner. Fills v_enter/v_exit/v_peak/seg_time.
+    jerk: jerk_of(cfg), for callers planning many short runs with one config."""
+    if jerk is None:
+        jerk = jerk_of(cfg)
     n = len(segs)
     if n == 0:
         return

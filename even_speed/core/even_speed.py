@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import operator
 import re
 import statistics
 
@@ -385,13 +386,19 @@ def _bands(segs):
     return rows
 
 
+def _quiet(_text):
+    pass
+
+
 def analyze(gcode: str, cfg: dict | None = None, kin: dict | None = None,
             max_time_increase: float = 0.10, preset_rules: bool = True,
-            dq_max: float = DQDT_MAX, tune: Tune | None = None, tool: int | None = None) -> dict:
+            dq_max: float = DQDT_MAX, tune: Tune | None = None, tool: int | None = None,
+            note=_quiet) -> dict:
     """preset_rules=False: the G-code as it is (equalize); the ABS cooling time is not assumed
     to be lowered to 5 s, so the cooling slowdown limits the wall speed for ABS too.
     tune: goals and limits (Tune); without it the defaults with max_time_increase and dq_max.
-    tool: only the walls of filament T<tool> (a plate of several filaments); the times stay the plate's."""
+    tool: only the walls of filament T<tool> (a plate of several filaments); the times stay the plate's.
+    note(text): called with what is being tried right now (a wall speed, an acceleration)."""
     tune = tune or Tune(max_time_increase=max_time_increase, dq_max=dq_max)
     max_time_increase, dq_max = tune.max_time_increase, tune.dq_max
     cfg = cfg if cfg is not None else parse_config(gcode)
@@ -455,7 +462,7 @@ def analyze(gcode: str, cfg: dict | None = None, kin: dict | None = None,
             _capped_time(s, v) - s.seg_time for ss in groups.values() for s in ss
             if s.v_peak > v or s.v_enter > v or s.v_exit > v), 1)}
     if preset_rules and not edited and _abs_like(out["filaments"]) and "cooling" in tune.apply:
-        js = _joint(groups, gs, paces, kin, cfg, limits, dq_max, tune, tgt)
+        js = _joint(groups, gs, paces, kin, cfg, limits, dq_max, tune, tgt, note)
         if js:
             out["walls_speed"] = js
     outer = [ss for (k, _), ss in groups.items() if k == "outer"]
@@ -463,7 +470,7 @@ def analyze(gcode: str, cfg: dict | None = None, kin: dict | None = None,
         v = out.get("walls_speed", {}).get("speed") or max(s.v_target for ss in outer for s in ss)
         out["accel"] = _accel_for([s for (k, t), ss in groups.items() if k == "outer"
                                     for s in _steady(ss, paces[f"{k}/T{t}"])], v, cfg,
-                                   out["total_time_s"] * 0.02)
+                                   out["total_time_s"] * 0.02, note)
     lt = sorted(kin["layer_times"].values())
     out["layer_time"] = {"min": round(lt[0], 1) if lt else 0, "median": round(lt[len(lt) // 2], 1) if lt else 0}
     return out
@@ -482,7 +489,7 @@ def target_layer_time(cfg: dict, filaments: dict, tune: Tune):
     return None
 
 
-def _joint(groups, gs, paces, kin, cfg, limits, dq_max, tune=None, tgt=None):
+def _joint(groups, gs, paces, kin, cfg, limits, dq_max, tune=None, tgt=None, note=_quiet):
     """walls_speed for ABS/ASA: speed and outer wall acceleration picked together (_joint_for),
     on the walls without the cooling slowdown (recommend lowers slow_down_layer_time to 5 s)."""
     outer, inner, factor = [], [], {}
@@ -528,7 +535,7 @@ def _joint(groups, gs, paces, kin, cfg, limits, dq_max, tune=None, tgt=None):
             mv = _num(cfg, "filament_max_volumetric_speed", s.tool)
             if mv:
                 v_un = min(v_un, mv / (s.flow / s.v_peak))
-            rest.append((s, dataclasses.replace(s, v_target=max(s.v_target, v_un))))
+            rest.append((s, _seg(s, v_target=max(s.v_target, v_un))))
     if rest:
         new = [n for _, n in rest]
         for r in _runs(new):
@@ -543,7 +550,7 @@ def _joint(groups, gs, paces, kin, cfg, limits, dq_max, tune=None, tgt=None):
     acc = None
     if "accel" not in tune.apply:     # the acceleration stays as it is: pick the speed at it
         acc = _num(cfg, "outer_wall_acceleration") or _num(cfg, "default_acceleration") or None
-    j = _joint_for(outer, inner, lts, cfg, v_top, dq_max, floor, tune.cv_goal, tune.speed_min, acc)
+    j = _joint_for(outer, inner, lts, cfg, v_top, dq_max, floor, tune.cv_goal, tune.speed_min, acc, note)
     if not j:
         return None
     base = sum(s.seg_time for s in outer + inner)
@@ -686,6 +693,22 @@ def _runs(segs):
     return runs
 
 
+_SEG_FIELDS = gk.Seg.__slots__
+_SEG_GET = operator.attrgetter(*_SEG_FIELDS)
+_I_V, _I_A = _SEG_FIELDS.index("v_target"), _SEG_FIELDS.index("accel")
+
+
+def _seg(s, v_target=None, accel=None):
+    """A copy of segment s with a new v_target / accel (dataclasses.replace is 5x slower and is
+    called millions of times while the wall speed is picked)."""
+    t = list(_SEG_GET(s))
+    if v_target is not None:
+        t[_I_V] = v_target
+    if accel is not None:
+        t[_I_A] = accel
+    return gk.Seg(*t)
+
+
 def _unslow(segs, unslowed, pace=None):
     """The wall free to run at any wall speed: its usual pieces get no set feedrate of their own
     (the wall speed being tried caps them); the pieces the slicer slows on purpose keep theirs,
@@ -696,16 +719,16 @@ def _unslow(segs, unslowed, pace=None):
     out = []
     for s in segs:
         if s.v_target >= SLOWED * ref[s.layer]:
-            out.append(dataclasses.replace(s, v_target=1e9))
+            out.append(_seg(s, v_target=1e9))
         elif s.layer in k:
-            out.append(dataclasses.replace(s, v_target=s.v_target * k[s.layer]))
+            out.append(_seg(s, v_target=s.v_target * k[s.layer]))
         else:
             out.append(s)
     return out, k
 
 
 def _joint_for(outer, inner, layer_times, cfg, v_top, dq_max, layer_floor, cv_goal=CV_GOAL,
-               v_min=SPEED_MIN, accel=None):
+               v_min=SPEED_MIN, accel=None, note=_quiet):
     """Wall speed and outer wall acceleration together (ABS/ASA). Acceleration: the highest one
     at which the outer wall flow changes no faster than dq_max (acceleration x line section),
     steps of 500. Speed: the highest one, steps of 5, at which, at that acceleration, the outer
@@ -727,16 +750,18 @@ def _joint_for(outer, inner, layer_times, cfg, v_top, dq_max, layer_floor, cv_go
     for s in outer + inner:
         wall_base[s.layer] = wall_base.get(s.layer, 0.0) + s.seg_time
     memo: dict = {}
+    jerk = gk.jerk_of(cfg)
 
     def sim(v):
         if v in memo:
             return memo[v]
+        note(f"walls {v:g} mm/s")
         lt = {la: 0.0 for la in wall_base}
         o_new, ramp, length = [], 0.0, 0.0
         for runs, acc, is_outer in ((ro, a, True), (ri, a_in, False)):
             for r in runs:
-                c = [dataclasses.replace(s, v_target=min(s.v_target, v), accel=acc) for s in r]
-                gk.plan(c, cfg)
+                c = [_seg(s, v_target=min(s.v_target, v), accel=acc) for s in r]
+                gk.plan(c, cfg, jerk)
                 for x in c:
                     lt[x.layer] += x.seg_time
                     if is_outer:
@@ -772,7 +797,7 @@ def _joint_for(outer, inner, layer_times, cfg, v_top, dq_max, layer_floor, cv_go
             "mm3_per_mm": round(xs, 4), "wall_s": m["wall_s"]}
 
 
-def _accel_for(segs, v, cfg, budget_s):
+def _accel_for(segs, v, cfg, budget_s, note=_quiet):
     """The lowest outer wall acceleration (steps of 500 from 1000) at which the wall, capped at v,
     is as even as at the current one (spread within +1 point) and the time grows within budget_s.
     "As even": the spread stays within +2 points of the current one. Suggested
@@ -780,12 +805,14 @@ def _accel_for(segs, v, cfg, budget_s):
     joins to other lines are not planned): an estimate."""
     cur = statistics.median(s.accel for s in segs)
     runs = _runs(segs)
+    jerk = gk.jerk_of(cfg)
 
     def sim(acc):
+        note(f"outer wall acceleration {acc:g}")
         vp, t = [], 0.0
         for r in runs:
-            c = [dataclasses.replace(s, accel=acc, v_target=min(s.v_target, v)) for s in r]
-            gk.plan(c, cfg)
+            c = [_seg(s, v_target=min(s.v_target, v), accel=acc) for s in r]
+            gk.plan(c, cfg, jerk)
             vp += [x.v_peak for x in c]
             t += sum(x.seg_time for x in c)
         return _cv(vp), t
@@ -1047,7 +1074,12 @@ def _settle_tool(gcode, cfg, kin, tune, pr, tool, rounds, t_ref, top):
     """One filament's pick (tool=None: the whole plate as one), on `gcode` as it is now. t_ref: the
     print time the time limit counts from. Returns None (nothing to change) or the step."""
     cooling = tune.cooling if "cooling" in tune.apply else "orca"
-    a = analyze(gcode, cfg, kin, tune=tune, tool=tool)
+    stage = ["first pick"]
+
+    def note(text):
+        pr.toward(top, f"{stage[0]}: {text}", 0.08)
+
+    a = analyze(gcode, cfg, kin, tune=tune, tool=tool, note=note)
     ext = (a.get("nozzles") or [{"extruder": 1}])[0]["extruder"] - 1
     base = for_nozzle(cfg, ext)
     vals: dict = {}
@@ -1057,7 +1089,9 @@ def _settle_tool(gcode, cfg, kin, tune, pr, tool, rounds, t_ref, top):
     out, kin_out, cur, rep = gcode, kin, cfg, None
 
     def run(v, to=top):
-        pr.toward(to, "trying the new speeds")
+        w = _num(v, "outer_wall_speed") or _num(v, "inner_wall_speed")
+        stage[0] = "check on the new G-code"
+        pr.toward(to, "rewriting the G-code" + (f" with walls {w:g} mm/s" if w else ""), 0.15)
         o, r = gs.apply(gcode, base, v, cooling, tool)
         c = _with_values(cfg, v, ext, tool)
         return o, r, c, gk.compute_kinematics(o, c)
@@ -1074,7 +1108,7 @@ def _settle_tool(gcode, cfg, kin, tune, pr, tool, rounds, t_ref, top):
         vals.update(step)
         step_rep["rounds"].append(step)
         out, rep, cur, kin_out = run(vals)
-        a = analyze(out, cur, kin_out, tune=tune, tool=tool)
+        a = analyze(out, cur, kin_out, tune=tune, tool=tool, note=note)
     if not vals:
         return None
     # the time limit, on the result: faster walls until it fits; then the accelerations as sliced
@@ -1116,7 +1150,7 @@ def _settle_tool(gcode, cfg, kin, tune, pr, tool, rounds, t_ref, top):
         speed, vals, (out, rep, cur, kin_out) = fit
         for k in dropped:
             rows.pop(k, None)
-        a = analyze(out, cur, kin_out, tune=tune, tool=tool)
+        a = analyze(out, cur, kin_out, tune=tune, tool=tool, note=note)
         step_rep["time_limit"] = {"applied": True, "speed": speed, "from": v0, "dropped": dropped}
         why = f"to keep the extra print time within {tune.max_time_increase * 100:g}%"
         for k in ("outer_wall_speed", "inner_wall_speed"):
@@ -1159,7 +1193,7 @@ def settle(gcode: str, cfg: dict | None = None, kin: dict | None = None, max_tim
         tn = (tunes or {}).get(t if multi else (tools[0] if tools else 0), tune)
         lo, hi = 0.25 + 0.65 * i / max(1, len(tools)), 0.25 + 0.65 * (i + 1) / max(1, len(tools))
         pr(lo, "picking the wall speed" + (f" for filament {t + 1}" if multi else ""))
-        st = _settle_tool(out, cur, kin_out, tn, Progress(lambda p, txt: pr(lo + (hi - lo) * p, txt)),
+        st = _settle_tool(out, cur, kin_out, tn, Progress(lambda p, txt, t=t: pr(lo + (hi - lo) * p, (f"filament {t + 1}, " if multi else "") + txt)),
                           t, rounds, t0, 0.8)
         pr(hi, "picked")
         if st is None:
