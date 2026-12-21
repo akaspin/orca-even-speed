@@ -324,3 +324,99 @@ def test_layers_stretched_without_slowing_the_walls_do_not_hold_them_down():
     assert sdl < kin["layer_times"][top] < es.COOL_BAND * sdl      # stretched to near the threshold
     ws = es.analyze(g, cfg, kin)["walls_speed"]
     assert ws["speed"] >= 100                                       # the code before: 40
+
+
+# ---- several filaments, progress, time limit (2026-12-21)
+
+CFG_TWO = (CFG.replace("; filament_type = {ft}", '; filament_type = "PLA";"TPU"')
+           .replace("; filament_max_volumetric_speed = {mv},{mv}",
+                    "; filament_max_volumetric_speed = 21,3.6\n; filament_map = 1,2\n"
+                    "; extruder_type = Direct Drive,Direct Drive\n; slow_down_min_speed = 10,10")
+           .replace('"Bambu ABS @BBL H2D";"Bambu ABS @BBL H2D"', '"Bambu PLA Basic @BBL H2D";"Bambu TPU 95A HF @BBL H2D"'))
+
+
+def _part(cx, cy, z):
+    """A wall loop and an inner wall with the feedrate on its own line, as Orca writes it."""
+    out = _loop(cx, cy, z)
+    out[2] = "G1 X%.3f Y%.3f" % (cx, cy)
+    out.insert(2, "G1 F12000")
+    return out + ["; FEATURE: Inner wall", "G1 X%d Y60" % (cx + 10), "G1 F12000",
+                  "G1 X%d Y60 E1.5" % (cx + 40), "G1 X%d Y90 E1.5" % (cx + 40)]
+
+
+def make_two(layers=6, tools=(0, 1), tool_line="T%d"):
+    g = ["; HEADER_BLOCK_START", "; HEADER_BLOCK_END", "M83", "G1 Z0.2 F600"]
+    for L in range(layers):
+        z = 0.2 * (L + 1)
+        g += ["; CHANGE_LAYER", "G1 Z%.2f F600" % z, "M106 S100"]
+        for t in tools:
+            g += [tool_line % t] + _part(50 + 100 * t, 50, z)
+    return "\n".join(g) + "\n" + CFG_TWO
+
+
+def wall_feeds(gcode):
+    """{tool: set of wall feedrates}, above the first layer (it keeps its own speeds)."""
+    tool, feat, out, layer = 0, None, {}, 0
+    for ln in gcode.splitlines():
+        if ln.startswith("; CHANGE_LAYER"):
+            layer += 1
+        if layer < 2:
+            continue
+        if ln.split(" ")[0] in ("T0", "T1"):
+            tool = int(ln[1])
+        elif ln.startswith("; FEATURE:"):
+            feat = ln[10:].strip()
+        elif ln.startswith("G1 F") and feat in ("Outer wall", "Inner wall"):
+            out.setdefault(tool, set()).add(float(ln[4:]))
+    return out
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("tool_line", ["T%d", "T%d H-1"])     # H2D writes "T2 H-1"
+def test_each_filament_gets_its_own_wall_speed(tool_line):
+    g = make_two(tool_line=tool_line)
+    out, rep = es.settle(g, tune=es.Tune())
+    f = wall_feeds(out)
+    assert set(rep["filaments"]) == {1, 2}
+    tpu = float(rep["filaments"][2]["values"]["outer_wall_speed"])
+    pla = float(rep["filaments"][1]["values"]["outer_wall_speed"])
+    assert tpu < pla
+    assert max(f[1]) <= 60 * tpu + 1                       # TPU walls at the TPU pick
+    assert max(f[0]) > 60 * tpu + 1                         # PLA walls not pulled down to it
+    ext = es.analyze(out, es.parse_config(out))["groups"]["outer/T1"]
+    assert ext["flow_p95"] <= 3.6 + 1e-6                    # TPU within its max volumetric speed
+
+
+def test_one_filament_restricted_apply_is_the_plain_one():
+    g = make_two(tools=(0,))
+    cfg = es.for_nozzle(es.parse_config(g), 0)
+    v = {"outer_wall_speed": "120", "inner_wall_speed": "120"}
+    assert es.gs.apply(g, cfg, v, "orca", 0) == es.gs.apply(g, cfg, v, "orca", None)
+
+
+def test_settle_reports_growing_progress_to_the_end():
+    seen = []
+    es.settle(make_two(), tune=es.Tune(), progress=lambda p, text: seen.append(p))
+    assert seen[0] == 0.0 and seen[-1] == 1.0
+    assert all(b >= a for a, b in zip(seen, seen[1:]))
+
+
+def test_progress_callback_cancels_the_settle():
+    class Stop(Exception):
+        pass
+
+    def cancel(p, text):
+        if p > 0.3:
+            raise Stop
+
+    with pytest.raises(Stop):
+        es.settle(make_two(), tune=es.Tune(), progress=cancel)
+
+
+def test_no_time_limit_unless_set():
+    assert math.isinf(es.Tune().max_time_increase)
+    assert math.isinf(es.Tune.from_config({}).max_time_increase)
+    assert math.isinf(es.Tune.from_config({"max_time_increase": ""}).max_time_increase)
+    assert es.Tune.from_config({"max_time_increase": 10}).max_time_increase == 0.1

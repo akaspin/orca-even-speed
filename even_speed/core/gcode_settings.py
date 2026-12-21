@@ -325,13 +325,14 @@ def _cap(units, group, vmin, target):
     return enough
 
 
-def slow_down(units, cfg, target, mode="orca"):
+def slow_down(units, cfg, target, mode="orca", only=None):
     """Stretch a short layer to `target` s. "orca": Orca's non-proportional slowdown
     (CoolingBuffer.cpp extruder_range_slow_down_non_proportional): the adjustable units capped at
     one feedrate, never below slow_down_min_speed. "hidden_first": the same cap, tier by tier -
     infill first, then surfaces and bridges, then the inner walls, the outer wall last - so the
-    walls are slowed only when the rest cannot take up the time. Sets f_new."""
-    adj = [u for u in units if _adjustable(u, cfg)]
+    walls are slowed only when the rest cannot take up the time. only: the units that may be
+    slowed (one filament's), the others keep theirs but count in the layer time. Sets f_new."""
+    adj = [u for u in units if _adjustable(u, cfg) and (only is None or only(u))]
     if not adj:
         return
     vmin = 60.0 * (_num(cfg, "slow_down_min_speed", adj[0].tool) or 0.0)
@@ -348,10 +349,12 @@ def _cooling_on(cfg, tool):
     return bool(_num(cfg, "slow_down_for_layer_cooling", tool, 1)) and (_num(cfg, "slow_down_layer_time", tool) or 0) > 0
 
 
-def apply(gcode: str, old: dict, new: dict, cooling: str = "orca") -> tuple[str, dict]:
+def apply(gcode: str, old: dict, new: dict, cooling: str = "orca", tool: int | None = None) -> tuple[str, dict]:
     """G-code sliced with config `old` (parse_config of its own config block), redone with the
     values of `new` (same keys, only the changed ones needed: old merged with them). cooling: how
-    short layers are stretched, see slow_down. Returns (gcode, report)."""
+    short layers are stretched, see slow_down. tool: only the paths of filament T<tool> change
+    (a plate of several filaments, each with its own values); the layer time still counts every
+    path. Returns (gcode, report)."""
     new = {**old, **new}
     nl = "\r\n" if "\r\n" in gcode[:4096] else "\n"
     lines = gcode.splitlines()
@@ -360,6 +363,7 @@ def apply(gcode: str, old: dict, new: dict, cooling: str = "orca") -> tuple[str,
     by_layer: dict[int, list] = {}
     for u in units:
         by_layer.setdefault(u.layer, []).append(u)
+    mine = (lambda u: True) if tool is None else (lambda u: u.tool == tool)
     rep = {"layers": {}, "restored": 0, "slowed_before": 0, "slowed_after": 0}
     lives, stretched = {}, []
 
@@ -368,14 +372,16 @@ def apply(gcode: str, old: dict, new: dict, cooling: str = "orca") -> tuple[str,
         if la < 2 or la not in first:     # start G-code and the first layer: own speeds, never slowed here
             continue
         live = us[us.index(units[first[la]]):]  # Orca times the layer from its first extrusion
+        if not any(u.extrude and mine(u) for u in live):
+            continue
         lives[la] = live
-        tool = units[first[la]].tool
+        lt = units[first[la]].tool if tool is None else tool
         t_old = _layer_time(live, lambda u: u.f)
-        adj = [u for u in live if _adjustable(u, old)]
+        adj = [u for u in live if _adjustable(u, old) and mine(u)]
         slowed = False
-        if adj and _cooling_on(old, tool):
-            sdl = _num(old, "slow_down_layer_time", tool)
-            vmin = 60.0 * (_num(old, "slow_down_min_speed", tool) or 0.0)
+        if adj and _cooling_on(old, lt):
+            sdl = _num(old, "slow_down_layer_time", lt)
+            vmin = 60.0 * (_num(old, "slow_down_min_speed", lt) or 0.0)
             cap = max(u.f for u in adj)
             capped = [u for u in adj if abs(u.f - cap) <= 1.0]
             wants = [(u, speed_of(old, u.feature, u.xs, u.tool)) for u in capped]
@@ -390,14 +396,14 @@ def apply(gcode: str, old: dict, new: dict, cooling: str = "orca") -> tuple[str,
                         u.f_new = 60.0 * w
                         rep["restored"] += 1
         rep["slowed_before"] += slowed
-        rep["layers"][la] = {"t_old": t_old, "slowed_before": slowed, "tool": tool}
+        rep["layers"][la] = {"t_old": t_old, "slowed_before": slowed, "tool": lt}
     # Orca's layer time against ours: the layers it stretched end at slow_down_layer_time x 1.001
     stretched.sort()
     k = min(1.1, max(0.9, stretched[len(stretched) // 2])) if stretched else 1.0
     rep["time_scale"] = round(k, 4)
 
     for la, live in lives.items():
-        tool = rep["layers"][la]["tool"]
+        lt = rep["layers"][la]["tool"]
         # 2. the new speeds: a path at its feature's old speed goes to the new one; a slower
         # piece (overhang, small perimeter) keeps its own, no faster than the new feature speed
         # a wipe runs at the speed the end of its path was set to before the cooling slowdown
@@ -406,17 +412,19 @@ def apply(gcode: str, old: dict, new: dict, cooling: str = "orca") -> tuple[str,
         prev = None
         for u in live:
             if u.wipe and prev is not None:
-                u.f_new = _new_feed(u.f, prev.feature, prev.xs, prev.tool, old, new)
+                if mine(prev):
+                    u.f_new = _new_feed(u.f, prev.feature, prev.xs, prev.tool, old, new)
                 continue
             if not u.extrude:
                 continue
             prev = u
-            u.f_new = _new_feed(u.f_new, u.feature, u.xs, u.tool, old, new)
+            if mine(u):
+                u.f_new = _new_feed(u.f_new, u.feature, u.xs, u.tool, old, new)
         # 3. the new slowdown, at Orca's measure of the layer time
-        if _cooling_on(new, tool):
-            sdl_n = _num(new, "slow_down_layer_time", tool)
+        if _cooling_on(new, lt):
+            sdl_n = _num(new, "slow_down_layer_time", lt)
             if _layer_time(live) * k < sdl_n * 1.001:
-                slow_down(live, new, sdl_n * 1.001 / k, cooling)
+                slow_down(live, new, sdl_n * 1.001 / k, cooling, None if tool is None else mine)
                 rep["slowed_after"] += 1
         r = rep["layers"][la]
         r["t_old"], r["t_new"] = round(r["t_old"] * k, 2), round(_layer_time(live) * k, 2)
@@ -432,7 +440,7 @@ def apply(gcode: str, old: dict, new: dict, cooling: str = "orca") -> tuple[str,
             changed += 1
 
     # accelerations and fan, walking the file once
-    ext_at = {u.line: (u.feature, u.layer) for u in units if u.extrude}
+    ext_at = {u.line: (u.feature, u.layer, u.tool) for u in units if u.extrude}
     nxt_ext, nxt = [None] * len(lines), None
     m204_first = [False] * len(lines)     # an M204 followed by another before any extrusion: travel
     seen_m204 = False
@@ -461,8 +469,8 @@ def apply(gcode: str, old: dict, new: dict, cooling: str = "orca") -> tuple[str,
     fan_from = max(int(_num(old, "close_fan_the_first_x_layers") or 0) + 1, int(_num(old, "full_fan_speed_layer") or 0))
     out, st_old, st_new, started = [], None, None, set()
     for i, ln in enumerate(lines):
-        if ln.startswith("M204 S") and nxt_ext[i]:
-            feat, la = nxt_ext[i]
+        if ln.startswith("M204 S") and nxt_ext[i] and (tool is None or nxt_ext[i][2] == tool):
+            feat, la, _ = nxt_ext[i]
             v = float(_S.search(ln).group(1))
             pairs = [((_num(old, "travel_acceleration") or 0.0), (_num(new, "travel_acceleration") or 0.0))] \
                 if m204_first[i] else \

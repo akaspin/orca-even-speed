@@ -55,7 +55,7 @@ _M107_RE = re.compile(r"^M107")                             # fan off
 _TEMP_RE = re.compile(r"^M10[49]\s.*\bS([0-9.]+)")          # M104/M109 nozzle target
 # Tool change. Bambu also emits synthetic T255/T1000 (AMS bookkeeping, no nozzle
 # behind them) — only real extruder indices 0..15 count.
-_TOOL_RE = re.compile(r"^T(\d+)\s*(?:;.*)?$")
+_TOOL_RE = re.compile(r"^T(\d+)(?:\s+H-?\d+)?\s*(?:;.*)?$")      # Bambu H2D: "T2 H-1"
 
 
 @dataclass(slots=True)

@@ -168,14 +168,14 @@ def test_tune_from_config_survives_bad_values():
     t = es.Tune.from_config({"cv_goal": "x", "speed_min": 80, "speed_max": 40, "max_time_increase": -5,
                              "apply_accel": False, "cooling": "nonsense"})
     assert t.cv_goal == es.CV_GOAL and t.speed_min == 80 and t.speed_max == 80
-    assert t.max_time_increase == 0.10 and t.apply == ("speed", "cooling") and t.cooling == "orca"
+    assert t.max_time_increase == float("inf") and t.apply == ("speed", "cooling") and t.cooling == "orca"
 
 
 def test_time_limit_checked_on_the_result():
     g = _abs_sliced()
     free = es.settle(g, tune=es.Tune(max_time_increase=0.5))[1]
     assert free["time_after_s"] > free["time_before_s"] * 1.10        # the pick alone costs more than 10 %
-    out, rep = es.settle(g)
+    out, rep = es.settle(g, tune=es.Tune(max_time_increase=0.10))
     assert rep["time_after_s"] <= rep["time_before_s"] * 1.10
     assert float(rep["values"]["outer_wall_speed"]) > float(free["values"]["outer_wall_speed"])
     assert rep["time_limit"]["speed"] == float(rep["values"]["outer_wall_speed"])

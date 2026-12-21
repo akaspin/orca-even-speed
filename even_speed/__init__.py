@@ -5,19 +5,20 @@
 # name = "Even Speed"
 # description = "Even wall speed: finds where the wall speed changes along the part (cooling slowdown, unreachable speed, banding), applies the fitting wall speed, accelerations and cooling to the G-code as a slice with them would come out."
 # author = "akaspin"
-# version = "0.1.0"
+# version = "0.2.0"
 # type = "slicing-pipeline"
 # ///
 """Even Speed (slicing pipeline, psGCodePostProcess).
 
 Rebuilds the actual speed (Actual Speed) with a motion-planner model, measures the spread of the
-wall speed and, when enabled, applies the fitting settings to the G-code itself: wall speeds,
-accelerations, the cooling slowdown and the fan redone as Orca would slice them, the pick repeated
-on the result until it holds - the same G-code as slicing with those settings, without the second
-slice. The settings page picks what may change, the time limit (checked on the result), the
-evenness goal, the wall speed range, the minimum layer time and how short layers are slowed. On
-Bambu printers Orca re-reads the edited file, so the Actual Speed / Actual Flow views show the
-result; the print time in the G-code is updated. The presets are never changed.
+wall speed and applies the fitting settings to the G-code itself, for each filament of the plate
+by its own rules: wall speeds, accelerations, the cooling slowdown and the fan redone as Orca would
+slice them, the pick repeated on the result until it holds - the same G-code as slicing with those
+settings, without the second slice. Everything is Auto by default and there is no time limit; the
+settings page can set a limit and override the Auto values. A panel under the 3D view shows the
+progress and the result (wall speed, print time before and after: Orca keeps showing the time it
+estimated before the plugin), a notification repeats the result after slicing. The presets are
+never changed.
 
 The core (core/even_speed.py, core/gcode_settings.py, core/gcode_kinematics.py) is standard
 library only.
@@ -60,17 +61,30 @@ def _core():
     return mod
 
 
-_DEFAULTS = {"equalize": True,            # change the G-code (off: analysis only)
-             "apply_speed": True,         # what may change: wall speed ...
+# Stored settings: a key that is absent (or empty) is Auto - the core picks it for each filament.
+_DEFAULTS = {"apply_speed": True,         # what may change: wall speed ...
              "apply_accel": True,         # ... accelerations ...
-             "apply_cooling": True,       # ... layer time and fan
-             "max_time_increase": 10.0,   # %, of the print time
-             "cv_goal": 12.0,             # %, outer wall speed spread counted as even
-             "speed_min": 20.0,           # mm/s, wall speed range
-             "speed_max": 300.0,
-             "min_layer_time": 0.0,       # s, 0 = auto: 5 for ABS/ASA, the preset's for others
-             "max_flow_change": 300.0,    # mm3/s2, ABS/ASA: outer wall acceleration x line section
-             "cooling": "orca"}           # "orca" or "hidden_first"
+             "apply_cooling": True}       # ... layer time and fan
+_NUMS = ("max_time_increase", "cv_goal", "speed_min", "speed_max", "min_layer_time", "max_flow_change")
+# Defaults of 0.1.x: a value equal to one of them was never chosen, it becomes Auto.
+_OLD_DEFAULTS = {"max_time_increase": 10.0, "cv_goal": 12.0, "speed_min": 20.0, "speed_max": 300.0,
+                 "min_layer_time": 0.0, "max_flow_change": 300.0}
+
+
+def migrate(c: dict) -> dict:
+    """0.1.x settings in today's form: the old defaults become Auto, the switches that are gone
+    (equalize: on/off is the plugin's place in the process; cooling: always as Orca) are dropped."""
+    out = {k: v for k, v in c.items() if k not in ("equalize", "cooling")}
+    for k, old in _OLD_DEFAULTS.items():
+        try:
+            if k in out and float(out[k]) == old:
+                del out[k]
+        except (TypeError, ValueError):
+            del out[k]
+    for k in _NUMS:
+        if out.get(k) in ("", None):
+            out.pop(k, None)
+    return out
 
 
 def _cfg(self):
@@ -78,96 +92,96 @@ def _cfg(self):
         c = json.loads(self.get_config() or "{}")
     except (TypeError, ValueError):
         c = {}
-    return {**_DEFAULTS, **(c if isinstance(c, dict) else {})}
+    return {**_DEFAULTS, **migrate(c if isinstance(c, dict) else {})}
 
 
 _CONFIG_UI = """
 <style>
   body { font: 13px var(--orca-font, -apple-system, sans-serif); color: var(--orca-fg, #222);
          background: var(--orca-bg, #fff); margin: 0; padding: 4px 8px; }
-  .row { display: grid; grid-template-columns: 190px 210px 1fr; align-items: center; gap: 10px;
+  .row { display: grid; grid-template-columns: 190px 270px 1fr; align-items: center; gap: 10px;
          padding: 7px 0; border-bottom: 1px solid var(--orca-border, #ddd); }
-  .row:last-of-type { border-bottom: 0; }
   label { font-weight: 600; }
   .hint { color: var(--orca-muted, #888); font-size: 12px; }
-  input[type=number], select { padding: 3px 6px; font: inherit; color: inherit;
+  input[type=number] { width: 96px; padding: 3px 6px; font: inherit; color: inherit;
          background: var(--orca-bg, #fff); border: 1px solid var(--orca-border, #ccc); border-radius: 4px; }
-  input[type=number] { width: 64px; }
-  input:disabled, select:disabled { opacity: .5; }
+  input:disabled { opacity: .5; }
   .row > span:nth-child(2) { white-space: nowrap; }
   .row > span.checks { white-space: normal; display: flex; flex-direction: column; gap: 3px; }
   .checks label { font-weight: 400; }
   .unit { margin-left: 4px; color: var(--orca-muted, #888); }
+  details { margin-top: 10px; }
+  summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
   .bar { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
   button { font: inherit; padding: 6px 18px; border-radius: 4px; border: 1px solid var(--orca-border, #ccc);
            background: var(--orca-bg, #eee); color: inherit; cursor: pointer; }
   button.main { background: var(--orca-accent, #009688); color: var(--orca-accent-fg, #fff); border-color: transparent; }
   button:disabled { opacity: .45; cursor: default; }
 </style>
-<div class="row"><label for="equalize">Change the G-code</label>
-  <span><input type="checkbox" id="equalize"></span>
-  <span class="hint">apply the settings below to the G-code right after slicing, as if sliced with them; off = only the analysis, in the slicing log</span></div>
+<div class="row"><label for="max_time_increase">Extra print time allowed</label>
+  <span><input type="number" id="max_time_increase" min="0" max="1000" step="1" placeholder="No limit"><span class="unit">%</span></span>
+  <span class="hint">empty = no limit: the walls get the speed that makes them even. With a limit, walls go faster until the result fits</span></div>
+<details id="adv"><summary>Advanced</summary>
 <div class="row"><label>What to change</label>
   <span class="checks"><label><input type="checkbox" id="apply_speed"> wall speed</label><label><input type="checkbox" id="apply_accel"> accelerations</label><label><input type="checkbox" id="apply_cooling"> cooling</label></span>
   <span class="hint">cooling: the layer time for the slowdown and the fan; an unticked part stays as sliced</span></div>
-<div class="row"><label for="max_time_increase">Max extra print time</label>
-  <span><input type="number" id="max_time_increase" min="0" max="100" step="1"><span class="unit">%</span></span>
-  <span class="hint">checked on the result; over it: faster walls, then accelerations as sliced, otherwise nothing is applied</span></div>
 <div class="row"><label for="cv_goal">Speed spread goal</label>
-  <span><input type="number" id="cv_goal" min="1" max="50" step="1"><span class="unit">%</span></span>
+  <span><input type="number" id="cv_goal" min="1" max="50" step="1" placeholder="Auto (12)"><span class="unit">%</span></span>
   <span class="hint">how even the outer wall speed must be; lower = more even and slower</span></div>
 <div class="row"><label for="speed_min">Wall speed range</label>
-  <span><input type="number" id="speed_min" min="5" max="500" step="5"> – <input type="number" id="speed_max" min="5" max="1000" step="5"><span class="unit">mm/s</span></span>
-  <span class="hint">the walls never go slower or faster than this</span></div>
+  <span><input type="number" id="speed_min" min="5" max="500" step="5" placeholder="Auto (20)"> – <input type="number" id="speed_max" min="5" max="1000" step="5" placeholder="Auto"><span class="unit">mm/s</span></span>
+  <span class="hint">Auto: from 20 mm/s up to what the filament's max volumetric speed allows</span></div>
 <div class="row"><label for="min_layer_time">Min layer time</label>
-  <span><input type="number" id="min_layer_time" min="0" max="120" step="1"><span class="unit">s</span></span>
-  <span class="hint">slow_down_layer_time; 0 = auto: 5 s for ABS/ASA, the preset's for other filaments</span></div>
-<div class="row"><label for="max_flow_change">Max flow change (ABS/ASA)</label>
-  <span><input type="number" id="max_flow_change" min="50" max="2000" step="10"><span class="unit">mm³/s²</span></span>
-  <span class="hint">how fast the outer wall flow may change; sets the outer wall acceleration</span></div>
-<div class="row"><label for="cooling">Cooling slowdown</label>
-  <span><select id="cooling"><option value="orca">as OrcaSlicer</option><option value="hidden_first">hidden lines first</option></select></span>
-  <span class="hint">hidden lines first: a short layer slows the infill and surfaces first, the walls only when that is not enough</span></div>
+  <span><input type="number" id="min_layer_time" min="0" max="120" step="1" placeholder="Auto"><span class="unit">s</span></span>
+  <span class="hint">Auto: 5 s for ABS/ASA, the filament preset's for others</span></div>
+<div class="row"><label for="max_flow_change">Max flow change</label>
+  <span><input type="number" id="max_flow_change" min="50" max="2000" step="10" placeholder="Auto (300)"><span class="unit">mm³/s²</span></span>
+  <span class="hint">ABS/ASA only: how fast the outer wall flow may change; sets the outer wall acceleration</span></div>
+</details>
 <div class="bar">
   <button id="restore">Restore defaults</button>
   <button id="save" class="main" disabled>Save</button>
 </div>
 <script>
   var DEF = __DEFAULTS__;
+  var OLD = __OLD__;
   var $ = function (id) { return document.getElementById(id); };
   var NUM = ["max_time_increase", "cv_goal", "speed_min", "speed_max", "min_layer_time", "max_flow_change"];
-  var CHK = ["equalize", "apply_speed", "apply_accel", "apply_cooling"];
+  var CHK = ["apply_speed", "apply_accel", "apply_cooling"];
   var saved = {};
   function read() {
     var c = {};
     CHK.forEach(function (k) { c[k] = $(k).checked; });
     NUM.forEach(function (k) {
       var v = parseFloat($(k).value);
-      c[k] = isFinite(v) && v >= 0 ? v : DEF[k];
+      if (isFinite(v) && v >= 0) c[k] = v;
     });
-    if (c.speed_max < c.speed_min) c.speed_max = c.speed_min;
-    c.cooling = $("cooling").value;
+    if (c.speed_max !== undefined && c.speed_min !== undefined && c.speed_max < c.speed_min) c.speed_max = c.speed_min;
     return c;
   }
   function dirty() { return JSON.stringify(read()) !== JSON.stringify(saved); }
   function refresh() {
     var ctx = window.orca.getContext() || {};
     var ro = ctx.readOnly === true;
-    CHK.concat(NUM, ["cooling"]).forEach(function (k) { $(k).disabled = ro; });
-    $("cooling").disabled = ro || !$("apply_cooling").checked;
+    CHK.concat(NUM).forEach(function (k) { $(k).disabled = ro; });
     $("min_layer_time").disabled = ro || !$("apply_cooling").checked;
     $("save").disabled = ro || !dirty();
     $("restore").disabled = ro || (ctx.scope === "preset" && !ctx.hasPresetOverride);
   }
   function show(cfg) {
-    var c = Object.assign({}, DEF, cfg || {});
+    var c = Object.assign({}, cfg || {});
+    delete c.equalize; delete c.cooling;
+    NUM.forEach(function (k) { if (c[k] === OLD[k] || c[k] === "" || c[k] === null) delete c[k]; });
+    c = Object.assign({}, DEF, c);
     CHK.forEach(function (k) { $(k).checked = c[k] !== false; });
-    NUM.forEach(function (k) { $(k).value = c[k]; });
-    $("cooling").value = c.cooling === "hidden_first" ? "hidden_first" : "orca";
+    NUM.forEach(function (k) { $(k).value = c[k] === undefined ? "" : c[k]; });
+    var custom = NUM.some(function (k) { return k !== "max_time_increase" && c[k] !== undefined; }) ||
+                 CHK.some(function (k) { return c[k] === false; });
+    $("adv").open = custom;
     saved = read();
     refresh();
   }
-  CHK.concat(NUM, ["cooling"]).forEach(function (k) {
+  CHK.concat(NUM).forEach(function (k) {
     $(k).addEventListener("input", refresh);
     $(k).addEventListener("change", refresh);
   });
@@ -176,6 +190,129 @@ _CONFIG_UI = """
   window.orca.onConfig(show);
 </script>
 """
+
+
+_PANEL_HTML = """
+<style>
+  body { font: 13px var(--orca-font, -apple-system, sans-serif); color: var(--orca-fg, #222);
+         background: var(--orca-bg, #fff); margin: 0; padding: 8px 12px; }
+  .top { display: flex; justify-content: space-between; gap: 12px; }
+  .text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pct { color: var(--orca-muted, #888); }
+  .bar { height: 6px; margin-top: 7px; border-radius: 3px; background: var(--orca-border, #ddd); overflow: hidden; }
+  .fill { height: 100%; width: 0; background: var(--orca-accent, #009688); transition: width .2s; }
+  .done .fill { background: var(--orca-muted, #888); }
+</style>
+<div id="box"><div class="top"><span class="text" id="text">Even Speed</span><span class="pct" id="pct"></span></div>
+<div class="bar"><div class="fill" id="fill"></div></div></div>
+<script>
+  var timer = null;
+  function show(s) {
+    if (!s) return;
+    document.getElementById("text").textContent = s.text || "";
+    document.getElementById("pct").textContent = s.done ? "" : Math.round(100 * (s.p || 0)) + " %";
+    document.getElementById("fill").style.width = (100 * (s.p || 0)) + "%";
+    document.getElementById("box").className = s.done ? "done" : "";
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (s.done) timer = setTimeout(function () { window.orca.postMessage({hide: s.run}); }, s.hold_ms || 8000);
+  }
+  window.orca.onMessage(show);
+  window.orca.postMessage({want: "state"});
+</script>
+"""
+
+
+class _Panel:
+    """A small panel under the 3D view while Even Speed works: stage and share done, then the
+    result for a few seconds. Only the non-blocking calls (create_dock_panel, post, show, hide) are
+    made from the slicing step: a blocking one there can deadlock Orca (the window may be waiting
+    for the slicing thread)."""
+
+    def __init__(self):
+        self.h = None
+        self.state = {"p": 0.0, "text": "", "done": False, "run": 0}
+        self.sent = None
+
+    def _ui(self):
+        return getattr(getattr(orca, "host", None), "ui", None)
+
+    def _on_message(self, data):            # the UI thread
+        if not isinstance(data, dict) or self.h is None:
+            return
+        if data.get("want"):
+            self.h.post(self.state)
+        elif "hide" in data and data["hide"] == self.state["run"] and self.state["done"]:
+            self.h.hide()
+
+    def _on_close(self):
+        self.h = None
+
+    def start(self):
+        self.state = {"p": 0.0, "text": "Even Speed: starting", "done": False, "run": self.state["run"] + 1}
+        self.sent = None
+        ui = self._ui()
+        if ui is None:
+            return
+        try:
+            if self.h is not None and self.h.is_open():
+                self.h.show()
+                self.h.post(self.state)
+            else:
+                self.h = ui.create_dock_panel(_PANEL_HTML, title="Even Speed", width=420, height=70,
+                                              on_message=self._on_message, on_close=self._on_close, dock="bottom")
+        except Exception:
+            self.h = None
+
+    def progress(self, p, text):
+        self.state.update(p=p, text="Even Speed: " + text)
+        key = (int(p * 100), text)
+        if self.h is not None and key != self.sent:
+            self.sent = key
+            try:
+                self.h.post(self.state)
+            except Exception:
+                pass
+
+    def finish(self, text):
+        self.state.update(p=1.0, text=text, done=True)
+        if self.h is not None:
+            try:
+                self.h.post(self.state)
+            except Exception:
+                pass
+
+
+_PANEL = _Panel()
+
+
+class _Cancelled(Exception):
+    pass
+
+
+def _clock(s):
+    m = int(round(s / 60))
+    return f"{m // 60}h{m % 60:02d}m" if m >= 60 else f"{m}m"
+
+
+def _result_line(es, rep):
+    """'walls 85 mm/s; time 3h02m -> 3h14m' or why nothing changed."""
+    tl = rep.get("time_limit") or {}
+    if tl.get("applied") is False:
+        return f"nothing changed: it would add {tl['over_s'] / 60:.0f} min, over the time limit"
+    v = rep.get("values") or {}
+    if not v:
+        return "nothing to change, the walls are even"
+    walls = []
+    fil = rep.get("filaments")
+    if fil:
+        for n, f in sorted(fil.items()):
+            w = (f.get("values") or {}).get("outer_wall_speed")
+            if w:
+                walls.append(f"filament {n} {w}")
+    elif v.get("outer_wall_speed"):
+        walls.append(str(v["outer_wall_speed"]))
+    head = f"walls {', '.join(walls)} mm/s; " if walls else ""
+    return f"{head}time {_clock(rep['time_before_s'])} -> {_clock(rep['time_after_s'])}"
 
 
 class EvenSpeed(orca.slicing.SlicingPipelineCapabilityBase):
@@ -189,7 +326,7 @@ class EvenSpeed(orca.slicing.SlicingPipelineCapabilityBase):
         return True
 
     def get_config_ui(self):
-        return _CONFIG_UI.replace("__DEFAULTS__", json.dumps(_DEFAULTS))
+        return _CONFIG_UI.replace("__DEFAULTS__", json.dumps(_DEFAULTS)).replace("__OLD__", json.dumps(_OLD_DEFAULTS))
 
     def execute(self, ctx):
         if ctx.step != orca.slicing.Step.psGCodePostProcess or not ctx.gcode_path:
@@ -209,18 +346,39 @@ class EvenSpeed(orca.slicing.SlicingPipelineCapabilityBase):
             gcode = f.read()
         if "; even_speed" in gcode[:4000]:         # the hook may fire again on export
             return orca.ExecutionResult.skipped("Even Speed: already applied")
-        gc = es.parse_config(gcode)
-        kin = es.gk.compute_kinematics(gcode, gc)
+        _PANEL.start()
+
+        def progress(p, text):
+            if ctx.cancelled():
+                raise _Cancelled
+            _PANEL.progress(p, text)
+
         tune = es.Tune.from_config(cfg)
-        an = es.analyze(gcode, gc, kin, tune=tune)
-        msg = "Even Speed: " + "; ".join(f"{k} speed spread {g['cv']:g}%" for k, g in an["groups"].items())
-        if cfg.get("equalize", True) and tune.apply:
-            out, rep = es.settle(gcode, gc, kin, tune=tune)
-            if rep.get("values"):
-                with open(ctx.gcode_path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
-                    f.write(out)
-            msg = "Even Speed: " + es.settle_summary(rep)
-        return orca.ExecutionResult.success(f"{msg}; {time.time() - t0:.1f} s")
+        try:
+            out, rep = es.settle(gcode, tune=tune, progress=progress)
+        except _Cancelled:
+            _PANEL.finish("Even Speed: slicing cancelled, nothing changed")
+            return orca.ExecutionResult.skipped("Even Speed: cancelled")
+        if rep.get("values"):
+            with open(ctx.gcode_path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+                f.write(out)
+        line = _result_line(es, rep)
+        _PANEL.finish("Even Speed: " + line)
+        self._last = line if rep.get("values") else None
+        return orca.ExecutionResult.success(f"Even Speed: {es.settle_summary(rep)}; {time.time() - t0:.1f} s")
+
+    def on_lifecycle_event(self, event, context):
+        # SlicingJobComplete comes on the UI thread: a notification is safe there (not from the step)
+        ev = getattr(getattr(orca, "LifecycleEvent", None), "SlicingJobComplete", None)
+        if event != ev:
+            return
+        line, self._last = getattr(self, "_last", None), None
+        ui = getattr(getattr(orca, "host", None), "ui", None)
+        if line and ui is not None and hasattr(ui, "NotificationLevel"):
+            try:
+                ui.push_notification(ui.NotificationLevel.RegularNotificationLevel, "Even Speed: " + line)
+            except Exception:
+                pass
 
 
 @orca.plugin
