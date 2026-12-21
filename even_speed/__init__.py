@@ -5,7 +5,7 @@
 # name = "Even Speed"
 # description = "Even wall speed: finds where the wall speed changes along the part (cooling slowdown, unreachable speed, banding), applies the fitting wall speed, accelerations and cooling to the G-code as a slice with them would come out."
 # author = "akaspin"
-# version = "0.2.1"
+# version = "0.2.2"
 # type = "slicing-pipeline"
 # ///
 """Even Speed (slicing pipeline, psGCodePostProcess).
@@ -20,8 +20,8 @@ progress and the result (wall speed, print time before and after: Orca keeps sho
 estimated before the plugin), a notification repeats the result after slicing. The presets are
 never changed.
 
-The core (core/even_speed.py, core/gcode_settings.py, core/gcode_kinematics.py) is standard
-library only.
+The core (core/even_speed.py, core/gcode_settings.py, core/gcode_kinematics.py,
+core/gcode_time.py) is standard library only.
 """
 import contextlib
 import importlib.util

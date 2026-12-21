@@ -16,11 +16,14 @@ or switches.
   settle(gcode)       - the recommendations applied to the G-code itself, as a slice with them
                         would come out (gcode_settings.apply), repeated until the pick holds.
 
+The print time (time limit, report, M73, header) is Orca's own estimate, gcode_time.
+
 Standard library only (goes into the Orca plugin wheel next to gcode_kinematics.py).
 """
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import math
 import operator
 import re
@@ -29,9 +32,11 @@ import statistics
 try:
     from . import gcode_kinematics as gk          # scripts/lib as a package
     from . import gcode_settings as gs
+    from . import gcode_time as gt
 except ImportError:                               # plugin wheel: core/ on sys.path
     import gcode_kinematics as gk
     import gcode_settings as gs
+    import gcode_time as gt
 
 CLASSES = {"outer wall": "outer", "inner wall": "inner"}
 BAND_MM = 10.0
@@ -1015,22 +1020,31 @@ def _secs(t: str) -> float:
     return sum(float(n) * {"d": 86400, "h": 3600, "m": 60, "s": 1}[u] for n, u in re.findall(r"(\d+)([dhms])", t))
 
 
-def _retime(old: str, new: str, kin_old: dict, kin_new: dict) -> str:
-    """Progress (M73 P R) and the header's print time after the change: the old values shifted
-    by what the motion model says the change adds or saves from that point on."""
-    def cum(gcode, kin):
-        n = gcode.count("\n") + 2
-        acc = [0.0] * n
-        for s in kin["segments"]:
-            if 0 <= s.line < n:
-                acc[s.line] += s.seg_time
-        t, out = 0.0, []
-        for x in acc:
-            t += x
-            out.append(t)
-        return out
-    co, cn = cum(old, kin_old), cum(new, kin_new)
+def _times(gcode: str, cfg: dict, kin: dict) -> tuple[list[float], bool]:
+    """Seconds per line as Orca estimates them; (.., False) - by the wall model, for a firmware
+    gcode_time does not know."""
+    t = gt.line_times(gcode, cfg)
+    if t is not None:
+        return t, True
+    t = [0.0] * (gcode.count("\n") + 2)
+    for s in kin["segments"]:
+        if 0 <= s.line < len(t):
+            t[s.line] += s.seg_time
+    return t, False
+
+
+def _retime(old: str, new: str, t_old: list, t_new: list, exact: bool) -> str:
+    """Progress (M73 P R) and the header's print time after the change. t_old, t_new: seconds per
+    line (_times). exact: written from t_new, with the header's own small difference from the model
+    kept; else the old values shifted by what the change adds or saves from that point on."""
+    co, cn = list(itertools.accumulate(t_old)), list(itertools.accumulate(t_new))
     to, tn = co[-1], cn[-1]
+    dt = tn - to
+    hdr = _HDR.search(old)
+    # anchors of Curl Anchors are not in the header's time: Orca estimated it before the plugins
+    if exact and hdr and "\n; FEATURE: Anchor" in old:
+        dt = tn - _secs(hdr.group(2))
+    total = _secs(hdr.group(2)) + dt if hdr else tn
     lo, ln_ = old.splitlines(), new.splitlines()
     io = [i for i, l in enumerate(lo) if _M73.match(l)]
     inew = [i for i, l in enumerate(ln_) if _M73.match(l)]
@@ -1038,12 +1052,18 @@ def _retime(old: str, new: str, kin_old: dict, kin_new: dict) -> str:
         r0 = None
         for a, b in zip(io, inew):
             m = _M73.match(lo[a])
-            r = max(0.0, int(m.group(2)) + ((tn - cn[b]) - (to - co[a])) / 60.0)
-            r0 = r if r0 is None else r0
-            p = int(round(100.0 * (1.0 - r / r0))) if r0 else int(m.group(1))
-            ln_[b] = _M73.sub(f"M73 P{max(0, min(100, p))} R{int(round(r))}", ln_[b], count=1)
+            if m.group(1) == "100":
+                continue
+            if exact:
+                share = cn[b] / tn if tn else 0.0
+                p, r = int(100.0 * share), int((total * (1.0 - share) + 0.5) / 60.0)
+            else:
+                r = max(0.0, int(m.group(2)) + ((tn - cn[b]) - (to - co[a])) / 60.0)
+                r0 = r if r0 is None else r0
+                p = int(round(100.0 * (1.0 - r / r0))) if r0 else int(m.group(1))
+                r = int(round(r))
+            ln_[b] = _M73.sub(f"M73 P{max(0, min(100, p))} R{r}", ln_[b], count=1)
     out = "\n".join(ln_) + ("\n" if new.endswith("\n") else "")
-    dt = tn - to
     return _HDR.sub(lambda m: f"; model printing time: {_hms(_secs(m.group(1)) + dt)}; "
                               f"total estimated time: {_hms(_secs(m.group(2)) + dt)}", out, count=1)
 
@@ -1088,13 +1108,20 @@ def _settle_tool(gcode, cfg, kin, tune, pr, tool, rounds, t_ref, top):
     step_rep = {"rounds": []}
     out, kin_out, cur, rep = gcode, kin, cfg, None
 
-    def run(v, to=top):
+    def rewrite(v, to=top):
         w = _num(v, "outer_wall_speed") or _num(v, "inner_wall_speed")
         stage[0] = "check on the new G-code"
         pr.toward(to, "rewriting the G-code" + (f" with walls {w:g} mm/s" if w else ""), 0.15)
         o, r = gs.apply(gcode, base, v, cooling, tool)
-        c = _with_values(cfg, v, ext, tool)
+        return o, r, _with_values(cfg, v, ext, tool)
+
+    def run(v):
+        o, r, c = rewrite(v)
         return o, r, c, gk.compute_kinematics(o, c)
+
+    def seconds(o, c, k=None):
+        t = gt.line_times(o, c)
+        return sum(t) if t is not None else (k or gk.compute_kinematics(o, c))["summary"]["total_time_s"]
 
     for _ in range(rounds):
         recs = recommend(a, cur, tune)
@@ -1117,8 +1144,8 @@ def _settle_tool(gcode, cfg, kin, tune, pr, tool, rounds, t_ref, top):
     v0 = _num(vals, "outer_wall_speed") or _num(vals, "inner_wall_speed")
 
     def faster(v_in):
-        r = run(v_in, top + 0.05)
-        if r[3]["summary"]["total_time_s"] <= limit:
+        r = rewrite(v_in, top + 0.05)
+        if seconds(r[0], r[2]) <= limit:
             return None, v_in, r
         keys = [k for k in ("outer_wall_speed", "inner_wall_speed") if k in v_in]
         if not keys or "speed" not in tune.apply:
@@ -1129,15 +1156,16 @@ def _settle_tool(gcode, cfg, kin, tune, pr, tool, rounds, t_ref, top):
         while lo <= hi:
             mid = (lo + hi) // 2
             v = dict(v_in, **{k: f"{cands[mid]:g}" for k in keys})
-            r = run(v, top + 0.05)
-            if r[3]["summary"]["total_time_s"] <= limit:
+            r = rewrite(v, top + 0.05)
+            if seconds(r[0], r[2]) <= limit:
                 fit, hi = (cands[mid], v, r), mid - 1
             else:
                 lo = mid + 1
         return fit
 
-    if kin_out["summary"]["total_time_s"] > limit:
-        over_s = kin_out["summary"]["total_time_s"] - t_ref
+    t_out = seconds(out, cur, kin_out) if limit < math.inf else 0.0
+    if t_out > limit:
+        over_s = t_out - t_ref
         fit = faster(vals)
         dropped = []
         if not fit:
@@ -1147,7 +1175,8 @@ def _settle_tool(gcode, cfg, kin, tune, pr, tool, rounds, t_ref, top):
                 dropped = [k for k in vals if k not in no_acc]
         if not fit:
             return {"time_limit": {"applied": False, "over_s": round(over_s, 1)}}
-        speed, vals, (out, rep, cur, kin_out) = fit
+        speed, vals, (out, rep, cur) = fit
+        kin_out = gk.compute_kinematics(out, cur)
         for k in dropped:
             rows.pop(k, None)
         a = analyze(out, cur, kin_out, tune=tune, tool=tool, note=note)
@@ -1183,7 +1212,8 @@ def settle(gcode: str, cfg: dict | None = None, kin: dict | None = None, max_tim
         pr(0.02, "timing the moves")
         kin = gk.compute_kinematics(gcode, cfg)
     pr(0.15, "measuring the walls")
-    t0 = kin["summary"]["total_time_s"]
+    times, exact = _times(gcode, cfg, kin)
+    t0 = sum(times)
     report = {"rounds": [], "time_before_s": t0, "values": {}, "recs": []}
     tools = wall_tools(kin)
     multi = len(tools) > 1
@@ -1230,10 +1260,11 @@ def settle(gcode: str, cfg: dict | None = None, kin: dict | None = None, max_tim
                       filaments={t + 1: {k: st[k] for k in ("values", "rounds", "time_limit") if k in st}
                                  for t, st in steps.items()})
         keys = sorted({k for st in done.values() for k in st["values"]})
-    report["time_after_s"] = kin_out["summary"]["total_time_s"]
+    times_out, _ = _times(out, cur, kin_out)
+    report["time_after_s"] = sum(times_out)
     pr(0.92, "writing the G-code")
     nl = "\r\n" if "\r\n" in gcode[:4096] else "\n"
-    out = _retime(gcode.replace("\r\n", "\n"), out.replace("\r\n", "\n"), kin, kin_out)
+    out = _retime(gcode.replace("\r\n", "\n"), out.replace("\r\n", "\n"), times, times_out, exact)
     out = _rewrite_config(out, cur, keys)
     parts = ", ".join(f"{k}={v}" for k, v in vals.items())
     dt = (report["time_after_s"] - report["time_before_s"]) / 60

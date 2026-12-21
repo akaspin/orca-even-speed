@@ -253,8 +253,10 @@ fan of each layer):
   and fan settings did not change keep the slicer's value.
 - **Until it holds.** The pick runs again on the result; two slices with the picked values on the
   test cube give 55, then 65 mm/s, the G-code step gets 65 in one go.
-- The print time in the header and in the progress lines (`M73`) is shifted by what the
-  motion model says the change adds or saves; the config block gets the new values.
+- The print time in the header and in the progress lines (`M73`) is estimated anew the way
+  OrcaSlicer does it (its motion planner for Marlin firmwares), the time limit is checked with
+  the same estimate; for other firmwares it is shifted by what the wall model says the change
+  adds or saves. The config block gets the new values.
 
 Checked with the default settings on six parts in five filaments (Bambu Lab H2D, "0.20mm
 Standard @BBL H2D"; Bambu ABS, Generic ASA, Bambu PLA Basic, Generic PETG HF, Bambu TPU 95A HF):
