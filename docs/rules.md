@@ -105,7 +105,14 @@ wall. Measured on a 30 mm cube with a 14 mm horizontal hole, Generic PETG HF: wa
 the top of the hole at 22-34 mm/s, outer wall spread 30.5 %; with the overhang speeds brought
 down to the wall speed, 5.4 %.
 
-The rule: no overhang speed above the wall speed.
+The rule: no overhang speed above the wall speed. A speed given in percent is a share of the wall
+speed and comes down by itself; 0 means the wall speed.
+
+A piece of wall wholly over air (`; FEATURE: Overhang wall`) is another case: OrcaSlicer starts it
+at the external bridge speed, 50 mm/s by default, whatever the walls run at (`GCode.cpp`,
+`_extrude`, `erOverhangPerimeter`). On a latticed box with the walls brought to 45 mm/s, 20 m of
+such pieces stayed at 50. Even Speed holds them to the wall speed in the G-code; the bridge speed
+setting is not touched, so bridges print as set.
 
 ## Acceleration from the slice {#acceleration-from-the-slice}
 

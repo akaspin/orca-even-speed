@@ -31,7 +31,7 @@ _MOTION = ("G0 ", "G1 ", "G2 ", "G3 ")
 
 # feature comment (lower case) -> speed key; walls first
 SPEED_KEY = {"outer wall": "outer_wall_speed", "inner wall": "inner_wall_speed",
-             "overhang wall": "overhang_4_4_speed",
+             "overhang wall": "bridge_speed",           # a wall wholly over air (GCode.cpp _extrude, erOverhangPerimeter)
              "sparse infill": "sparse_infill_speed", "internal solid infill": "internal_solid_infill_speed",
              "top surface": "top_surface_speed", "bottom surface": "internal_solid_infill_speed",
              "gap infill": "gap_infill_speed", "bridge": "bridge_speed",
@@ -82,6 +82,8 @@ def speed_of(cfg, feature, xs=None, tool=0):
     key = SPEED_KEY.get(feature)
     if not key:
         return None
+    if feature == "overhang wall" and "overhang_totally_speed" in cfg:        # Bambu Studio
+        key = "overhang_totally_speed"
     v = _num(cfg, key)
     if v is None:
         return None
@@ -149,8 +151,13 @@ def _new_feed(f, feature, xs, tool, old, new):
     """The feedrate a line set (before the cooling slowdown) to f under `old` gets under `new`:
     a line at its feature's speed goes to the new one; a wall piece slowed for an overhang
     follows the overhang curve (Orca rounds its speed to whole mm/s, the cooling cap is not);
-    other slower pieces keep theirs, never above the new speed."""
+    other slower pieces keep theirs, never above the new speed. A wall over air (bridge speed)
+    is only held to the speed of the walls."""
     so, sn = speed_of(old, feature, xs, tool), speed_of(new, feature, xs, tool)
+    if feature == "overhang wall":
+        # its speed is the bridge speed, whatever the walls run at: never faster than they do
+        wall = speed_of(new, "outer wall", xs, tool)
+        return min(f, 60.0 * wall) if wall else f
     if not so or not sn or abs(so - sn) < 1e-6:
         return f
     if abs(f - 60.0 * so) <= max(1.0, 0.01 * f):

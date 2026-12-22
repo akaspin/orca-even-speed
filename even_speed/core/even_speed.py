@@ -632,6 +632,8 @@ def recommend(a: dict, cfg: dict, tune: Tune | None = None) -> list[dict]:
                 add(key, "process", old, v, why, " | ".join(src))
         if (_num(cfg, "enable_overhang_speed") or 0) > 0:
             for key in OVERHANG_KEYS:
+                if _str(cfg, key).endswith("%"):         # of the wall speed, so it comes down with it
+                    continue
                 old = _num(cfg, key)
                 if old and old > v:
                     add(key, "process", old, v,

@@ -40,6 +40,11 @@ here; the times below come from the G-code.
 
 Measurements on six parts per filament: [docs/rules.md](docs/rules.md).
 
+## Order of the plugins
+
+Put Even Speed near the end of the Slicing Pipeline Plugin list (process, Others): after Curl Anchors, but
+always before [Even Time](https://github.com/akaspin/orca-even-time). Even Time fills up the layer times it sees, so it has to come last.
+
 ## How it works
 
 Even Speed is a slicing pipeline step. After the G-code is written it measures, for every
@@ -99,7 +104,8 @@ For any material: one speed for the outer and inner walls, the lowest of:
   height.
 
 The overhang speeds come down to the wall speed: the slicer uses them in place of the wall
-speed, even when they are faster. The outer wall acceleration is the lowest one that keeps the
+speed, even when they are faster. Pieces of wall wholly over air, which the slicer prints at the
+external bridge speed, are held to the wall speed as well; the bridges keep theirs. The outer wall acceleration is the lowest one that keeps the
 wall as even, found by re-running the motion model on the slice.
 
 ABS and ASA get the wall speed and the outer wall acceleration picked together: the highest

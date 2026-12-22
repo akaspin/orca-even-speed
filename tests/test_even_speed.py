@@ -209,6 +209,13 @@ def test_overhang_speeds_not_above_walls():
     assert "overhang-speeds" in recs["overhang_2_4_speed"]["source"]
 
 
+def test_overhang_speeds_in_percent_are_left():
+    g = make_gcode("PETG", layers=6, wall_f=1200).replace("overhang_2_4_speed = 50,50", "overhang_2_4_speed = 50%,50%")
+    cfg = es.parse_config(g)
+    recs = {r["key"] for r in es.recommend(es.analyze(g, cfg), cfg)}
+    assert "overhang_2_4_speed" not in recs and "overhang_3_4_speed" in recs
+
+
 def test_equalize_evens_cooling_slowdown_by_height():
     g = make_gcode("ABS", layers=8, wall_f=[3000, 6000])     # every other layer slowed, 50 vs 100
     out, rep = es.equalize(g, walls=("outer",), max_time_increase=0.5)

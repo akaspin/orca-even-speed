@@ -5,6 +5,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "even_speed" / "core"))
 sys.path.insert(0, str(REPO / "tests"))
@@ -250,3 +252,31 @@ def test_hidden_lines_slowed_before_the_walls():
         assert wall_hid[la] > wall_orca[la]                     # the inner wall keeps more of its speed
         assert inf_hid[la] < wall_hid[la]                       # the infill took the slowdown
         assert abs(orca_layer_time(hid, la) - orca_layer_time(orca, la)) < 0.05 * orca_layer_time(orca, la)
+
+
+ORCA_OVERHANGS = {"outer_wall_speed": "200", "inner_wall_speed": "300", "enable_overhang_speed": "1", "slowdown_for_curled_perimeters": "0",
+                  "overhang_1_4_speed": "0", "overhang_2_4_speed": "50", "overhang_3_4_speed": "30", "overhang_4_4_speed": "10",
+                  "bridge_speed": "50", "internal_bridge_speed": "150%"}
+
+
+@pytest.mark.parametrize("feature, was, wall, want", [
+    ("overhang wall", 50, 35, 35),        # wholly over air: the bridge speed, held to the walls
+    ("overhang wall", 50, 45, 45),
+    ("overhang wall", 50, 95, 50),        # slower than the walls: as set
+    ("overhang wall", 33, 45, 33),        # partly held by the layer below: slower on purpose
+    ("outer wall", 200, 35, 35),
+    ("outer wall", 30, 45, 30),           # 50 % overhang
+    ("bridge", 50, 35, 50),               # bridges are not walls
+    ("internal bridge", 75, 35, 75),
+])
+def test_overhangs_and_bridges_against_the_new_wall_speed(feature, was, wall, want):
+    new = dict(ORCA_OVERHANGS, outer_wall_speed=str(wall), inner_wall_speed=str(wall))
+    for k in ("overhang_2_4_speed", "overhang_3_4_speed"):
+        new[k] = str(min(float(new[k]), wall))
+    assert gs._new_feed(60.0 * was, feature, None, 0, ORCA_OVERHANGS, new) == pytest.approx(60.0 * want)
+
+
+def test_overhang_speeds_in_percent_follow_the_wall():
+    old = dict(ORCA_OVERHANGS, overhang_2_4_speed="50%", overhang_3_4_speed="30%", overhang_4_4_speed="10%")
+    new = dict(old, outer_wall_speed="40")
+    assert gs._new_feed(60.0 * 60, "outer wall", None, 0, old, new) == pytest.approx(60.0 * 12)
