@@ -427,3 +427,17 @@ def test_no_time_limit_unless_set():
     assert math.isinf(es.Tune.from_config({}).max_time_increase)
     assert math.isinf(es.Tune.from_config({"max_time_increase": ""}).max_time_increase)
     assert es.Tune.from_config({"max_time_increase": 10}).max_time_increase == 0.1
+
+
+def _line(length, share, z0=1.0, z=1.0):
+    s = gk.Seg(length, 0, z, 5, "Outer wall", length, share, 100, 5000, (1, 0, 0), z0=z0)
+    s.v_peak, s.flow = 100.0, 7.2 * share
+    return s
+
+
+def test_a_scarf_seam_does_not_thin_the_wall():
+    """Its short pieces outnumber the wall's own lines: the section halved, the outer wall got 7000 mm/s2 in place of 4000."""
+    wall = [_line(20, 1.0) for _ in range(4)]
+    scarf = [_line(1.5, k / 10, 1 + k / 50, 1 + (k + 1) / 50) for k in range(1, 10)] + [_line(1.5, 1 - k / 10) for k in range(1, 10)]
+    assert abs(es._mm3_per_mm(wall) - 0.072) < 1e-9 and abs(es._mm3_per_mm(wall + scarf) - 0.072) < 1e-9
+    assert abs(es._mm3_per_mm([_line(3, 1.0, 1, 1.01)] * 20) - 0.072) < 1e-9               # a vase: every line climbs

@@ -280,3 +280,14 @@ def test_overhang_speeds_in_percent_follow_the_wall():
     old = dict(ORCA_OVERHANGS, overhang_2_4_speed="50%", overhang_3_4_speed="30%", overhang_4_4_speed="10%")
     new = dict(old, outer_wall_speed="40")
     assert gs._new_feed(60.0 * 60, "outer wall", None, 0, old, new) == pytest.approx(60.0 * 12)
+
+
+def test_a_vase_goes_on_to_the_next_layer_without_a_feedrate():
+    """The unit of the layer before runs on: the lookup of the layer's first unit crashed, and Orca stopped the slicing."""
+    g = "; outer_wall_speed = 100\n; filament_diameter = 1.75\n; filament_type = ABS\n"
+    g += "".join(f"; CHANGE_LAYER\n" + ("; FEATURE: Outer wall\nG1 F6000\n" if i == 0 else "") + "".join(f"G1 X{x} Y0 Z{.2 * i + .1:g} E1\n" for x in (20, 0)) for i in range(4))
+    old = {"outer_wall_speed": ["100"], "filament_diameter": ["1.75"], "slow_down_for_layer_cooling": ["0"]}
+    out, rep = gs.apply(g, old, {"outer_wall_speed": ["50"]})
+    assert re.findall(r" F(\d+)", out)[0] == "6000" and " F3000" in out and sum(q.count("F") for q in out.split("CHANGE_LAYER")[3:4]) <= 1
+    same, _ = gs.apply(g, old, {})
+    assert same == g
