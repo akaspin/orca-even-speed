@@ -10,7 +10,10 @@ adds steps in speed and fan along the height.
 The plugin rebuilds the speed the printer really prints at from the G-code (accelerations,
 corners, junction speed), measures how much it jumps along each wall, picks the wall speed,
 accelerations and cooling that keep it even and applies them to the G-code right after slicing:
-you get the same G-code as slicing again with those settings, without slicing again.
+you get what slicing again with those settings would give, without slicing again.
+
+**Bambu Lab printers only** for now: the plugin reads the G-code OrcaSlicer writes for them. In the G-code for other
+printers it does not find the walls; leave it out of the process there.
 
 | Before | After |
 |---|---|
@@ -18,7 +21,7 @@ you get the same G-code as slicing again with those settings, without slicing ag
 
 OrcaSlicer's Actual Speed view of a 30 mm test cube in Bambu ABS, Bambu Lab H2D, stock
 "0.20mm Standard" process. Before: the ABS profile's 12 s minimum layer time slows some layers and
-not others, so the walls print at 39 to 199 mm/s depending on the height. After: Even Speed set the
+not others, so the walls print at 39 to 199 mm/s depending on the height. After (version 0.1): Even Speed set the
 walls to 65 mm/s, the accelerations to 4000 and the minimum layer time to 5 s; 10.9 minutes shorter.
 
 ## Five filaments
@@ -42,8 +45,8 @@ Measurements on six parts per filament: [docs/rules.md](docs/rules.md).
 
 ## Order of the plugins
 
-Put Even Speed near the end of the Slicing Pipeline Plugin list (process, Others): after Curl Anchors, but
-always before [Even Time](https://github.com/akaspin/orca-even-time). Even Time fills up the layer times it sees, so it has to come last.
+In the Slicing Pipeline Plugin list (process, Others) Even Speed goes after [Curl Anchors](https://github.com/akaspin/orca-curl-anchors),
+so that it sees the anchors, and before [Even Time](https://github.com/akaspin/orca-even-time), which fills up the layer times it sees and has to be the last one.
 
 ## How it works
 
@@ -67,10 +70,10 @@ On a plate with several filaments (ABS and TPU, two nozzles) each filament gets 
 its own rules: the wall speed of the TPU part never follows the ABS part, and the config block at
 the end carries one value per nozzle.
 
-Geometry, extrusion, travel, retraction and wipes stay as they are. A line
+Geometry, extrusion, travel and retraction stay as they are; a wipe takes the new speed of the line it ends. A line
 `; even_speed_settled: ...` at the top of the G-code lists the applied values, the config block
 at the end carries them, and the print time in the header and the progress lines is updated.
-On Bambu printers OrcaSlicer re-reads the edited file, so the Actual Speed and Actual Flow views
+OrcaSlicer re-reads the edited file, so the Actual Speed and Actual Flow views
 show the result.
 
 While it works, a small panel under the 3D view shows the step and the progress; at the end it
@@ -89,46 +92,45 @@ accelerations stay as sliced and the walls are tried again; if that does not fit
 G-code stays as sliced and the summary says how much time the settings would add.
 
 The cooling slowdown sets the wall speed only when its layers hold at least a quarter of the wall
-length. A few short layers (a thin tip, marker dots on a cube) are slowed by Orca as usual and do
+length. A few short layers (a thin tip, marker dots on a cube) are slowed as usual and do
 not pull the whole wall down to their speed.
 
 The presets are never changed: the settings live only in the G-code.
 
 ## How the settings are picked
 
-For any material: one speed for the outer and inner walls, the lowest of:
+For any material but ABS and ASA: one speed for the outer and inner walls, no higher than set, the lowest of:
 
 - the speed the printer really reaches on the outer wall;
 - the speed at which the wall flow stays under 85 % of the filament's max volumetric speed;
 - the speed the cooling slowdown already takes the walls to, so it stops changing them with
   height.
 
-The overhang speeds come down to the wall speed: the slicer uses them in place of the wall
+For every material the overhang speeds come down to the wall speed: the slicer uses them in place of the wall
 speed, even when they are faster. Pieces of wall wholly over air, which the slicer prints at the
-external bridge speed, are held to the wall speed as well; the bridges keep theirs. The outer wall acceleration is the lowest one that keeps the
-wall as even, found by re-running the motion model on the slice.
+external bridge speed, are held to the wall speed as well; the bridges keep theirs. The outer wall acceleration is
+the lowest one that keeps the wall as even (ABS and ASA: see below), found by re-running the motion model on the slice.
 
 ABS and ASA get the wall speed and the outer wall acceleration picked together: the highest
 acceleration at which the wall flow changes no faster than the "Max flow change" setting
 (300 mm³/s² by default), and the highest speed at which, at that acceleration, the wall stays
 even, does not spend more than a fifth of its length speeding up and slowing down, and no layer
-gets short enough for the cooling slowdown. The speed may go up. Plus the measured ranges:
+gets short enough for the cooling slowdown. Both walls get it; the speed may go up as well. Plus:
 
-- `slow_down_layer_time` 5 s, so that only tiny layers are slowed down;
-- `fan_max_speed` = `fan_min_speed`, so the fan does not change with height;
-- accelerations: default 3000-4000, inner wall not 0.
+- `slow_down_layer_time` comes down to 5 s where it slows walls, so that only tiny layers are slowed down;
+- `fan_max_speed` = `fan_min_speed` where the fan changes with height;
+- the default acceleration is no higher than 4000, the inner wall gets one of its own instead of 0.
 
 Each rule and the measurements behind it are in [docs/rules.md](docs/rules.md). On printers with
 several nozzles or nozzle types (H2D: Standard, High Flow, ...) the plugin reads the settings of
 the nozzle the part prints with.
 
 Put the plugin on a stock slice. Copying its values into your presets and running it again is
-not needed: it measures the new slice from scratch and may pick a few mm/s differently, because
-the time limit counts from the slice it gets.
+not needed: it measures the new slice from scratch and may pick a few mm/s differently.
 
 ## Requirements
 
-OrcaSlicer 2.5 or newer (tested on 2.5.3 and 2.5.4). Nothing else: OrcaSlicer runs the plugin
+OrcaSlicer 2.5 or newer (tested on 2.5.3 and 2.5.4) and a Bambu Lab printer. Nothing else: OrcaSlicer runs the plugin
 itself, nothing to install besides it, no internet needed.
 
 ## Install
@@ -146,9 +148,6 @@ From a file:
 Slice: the panel under the 3D view shows the progress and the result. To turn the plugin off,
 remove it from the process again.
 
-With [Curl Anchors](https://github.com/akaspin/orca-curl-anchors), list Curl Anchors first and
-Even Speed second, so the analysis sees the anchors.
-
 Building from the source: `python3 build.py` (the wheel goes to `dist/`), `python3 build.py --install`
 puts it straight into OrcaSlicer's plugin folder (close OrcaSlicer first).
 
@@ -164,7 +163,7 @@ File -> Plugins -> Even Speed -> Config, or Configure in the process's Plugin Co
 | Extra print time allowed | no limit | a percent of the sliced time; over it, faster walls, then accelerations as sliced, otherwise nothing is applied |
 | What to change (Advanced) | all three | wall speed, accelerations, cooling (layer time for the slowdown and the fan); an unticked part stays as sliced |
 | Speed spread goal (Advanced) | Auto, 12 % | how even the outer wall speed must be; lower = more even and slower |
-| Wall speed range (Advanced) | Auto | from 20 mm/s up to what the filament's max volumetric speed allows |
+| Wall speed range (Advanced) | Auto | from 20 mm/s for ABS and ASA, 10 for others, up to what the filament's max volumetric speed allows |
 | Min layer time (Advanced) | Auto | `slow_down_layer_time`: 5 s for ABS/ASA, the filament preset's own for others |
 | Max flow change (Advanced) | Auto, 300 mm³/s² | ABS/ASA only: how fast the outer wall flow may change; sets the outer wall acceleration |
 

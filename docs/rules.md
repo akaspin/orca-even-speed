@@ -32,7 +32,7 @@ down to what the planner reaches does. Bambu's own quality presets for the H2D c
 answer: outer wall 60 mm/s against 200 in Standard.
 
 The rule: give both wall types one speed, the reachable one. Even Speed picks it from the
-measured curve of spread against speed cap within the time budget. On the reference plate the
+measured curve of spread against speed cap, within the time limit if one is set. On the reference plate the
 curve is smooth, with no knee:
 
 | Cap, mm/s | Outer wall spread | Extra time |
@@ -43,9 +43,9 @@ curve is smooth, with no knee:
 | 40 | 14.7 % | +113 min |
 
 90 % of the outer wall segments there are shorter than 1 mm, so no per-segment trick helps:
-only a common cap does. In the G-code Even Speed applies that cap to each wall line (the
-feedrate is only ever lowered, and restored after the wall); the pick sets it as
-`outer_wall_speed` = `inner_wall_speed`.
+only a common cap does. The pick sets it as `outer_wall_speed` = `inner_wall_speed` and applies it to
+the G-code (last section). For ABS and ASA the common speed may also be higher than the set one
+([Speed and acceleration together](#speed-and-acceleration-together)).
 
 ## Cooling {#cooling}
 
@@ -73,15 +73,14 @@ its outer wall at:
 | Generic PETG HF | 25 s | 50 mm/s, 55-63 on the top layers |
 
 Where the slowdown sets the walls, it also changes them with height as the layers change. The
-rule, for any material: no faster walls than the speed the slowdown takes them to. Then the
+rule, for any material but ABS and ASA: no faster walls than the speed the slowdown takes them to. Then the
 slowdown has nothing to cut on the walls, and the wall speed stays the same from bottom to top.
-The cooling time itself stays as the filament preset has it.
+The cooling time itself stays as the filament preset has it. The rule holds only where the slowed layers
+have at least a quarter of the wall length: a few short layers do not slow the whole wall down.
 
-The G-code step applies the same rule: it caps both walls at one speed, no faster than the
-slowest layer the slowdown made. It cannot make the slowed layers faster, so it brings the rest
-down to them. On the cube, Bambu ABS: walls 39-199 mm/s by height as sliced, 39 on every layer
-after the step (+3.1 min). The preset change does better for ABS (cooling time 5 s, walls 45,
-27.8 min instead of 34.0), because only the slicer can stop the slowdown itself.
+For ABS and ASA the cooling time comes down to 5 s instead, and the G-code step undoes the old slowdown
+(last section), so the walls need not follow it: the test cube in Bambu ABS goes from 39-199 mm/s by height
+to 65 mm/s everywhere and prints 10.9 min faster (version 0.1).
 
 ## Flow headroom {#flow-headroom}
 
@@ -118,7 +117,7 @@ setting is not touched, so bridges print as set.
 
 For materials without measured acceleration ranges, Even Speed does not guess them. Once the
 wall speed is known, it re-runs the motion model on the outer wall with lower accelerations
-(steps of 500 mm/s², from 1000) and picks the lowest one at which the wall stays as even as
+(steps of 500 mm/s², not below 1000) and picks the lowest one at which the wall stays as even as
 now (speed spread within 2 points) and the time stays within 2 % of the print. A lower
 acceleration means the flow in the nozzle changes more slowly when the head speeds up and
 slows down. It is lowered only when it saves at least 1000 mm/s². The model plans the wall
@@ -142,7 +141,7 @@ the slice:
 1. Acceleration: the highest one, in steps of 500, at which the outer wall flow changes no
    faster than the limit (setting "Max flow change", default 300 mm³/s²). For a 0.4 mm nozzle,
    0.2 mm layer (section 0.0716 mm³/mm) that is 4000 mm/s².
-2. Speed: the highest one, in steps of 5, at which, at that acceleration:
+2. Speed: the highest one, in steps of 5, between 20 and 300 mm/s, at which, at that acceleration:
    - the outer wall stays even: speed spread by length within 12 % (or 1 point above what the
      geometry gives at 20 mm/s);
    - at most 20 % of the outer wall length is spent speeding up or slowing down;
@@ -154,7 +153,7 @@ the slice:
      slicer's own layer time runs about
      20 % shorter than the model's: on the 30 mm cube Bambu Studio started slowing layers at
      a model time of 6.2 s.
-   - the flow peak stays under 85 % of the filament's max (the upper bound of the search).
+   - the flow peak stays under 85 % of the filament's max.
 
 The wall speed may go up as well as down. Spread by length, not by piece: the same wall cut
 into more pieces gives the same number, so the pick does not depend on how the slicer split
@@ -194,6 +193,7 @@ from the stock slice, spread by length predicted at the pick and measured in the
 | 100 mm rounded body | 17.5 % | 130 / 4000 | 8.7 / 7.5 % | 25.2 min |
 | 92 mm spool adapter | 15.7 % | 110 / 4000 | 6.2 / 5.5 % | 89.7 min |
 
+A pass here is a new slice with the picked values; the G-code step makes the passes itself, without slicing.
 Every part settles by the second pass, with no layer slowed for cooling. The time goes down where
 the stock slice was slowed for cooling and up where the walls had to slow down to stay even
 (the default acceleration 8000 → 4000 costs time too). Run time of the pick: under 1 s for small
@@ -213,9 +213,8 @@ slowdown is off. Even Speed counts a layer as slowed for cooling only when its t
 on purpose, and the wall speed is not dragged down to them.
 
 The first pass works from a slice slowed by cooling and guesses the unslowed layer time from
-the configured line speeds; it lands below the threshold. Slicing again with the picked
-settings and running the plugin once more moves the speed up to where it settles (the cube:
-200 → 60 → 70 → 70).
+the configured line speeds; it lands below the threshold. The next pass moves the speed up to where it
+settles (the cube: 200 → 60 → 70 → 70).
 
 What the slice cannot tell: how fast a change of flow the filament takes on this printer without
 a mark on the wall. The H2D calibrates pressure advance itself; the G-code carries 0.02 for every
@@ -223,7 +222,7 @@ filament. 300 mm³/s² is a starting point, not a measurement: a test print sett
 
 ## Accelerations for ABS {#abs-accelerations}
 
-- `default_acceleration` 3000–4000 (H2D Standard: 8000). It covers most moves in the G-code,
+- `default_acceleration` no higher than 4000 (H2D Standard: 8000). It covers most moves in the G-code,
   so it matters more than the outer wall value.
 - `outer_wall_acceleration`: picked with the wall speed (see above). The fixed range 2000–2500
   (H2D Standard: 5000; Bambu's Balanced Strength: 2000) is used only when the pick cannot run.
@@ -265,7 +264,7 @@ fan of each layer):
   the same estimate; for other firmwares it is shifted by what the wall model says the change
   adds or saves. The config block gets the new values.
 
-Checked with the default settings on six parts in five filaments (Bambu Lab H2D, "0.20mm
+Checked with version 0.1 and its 10 % time limit on six parts in five filaments (Bambu Lab H2D, "0.20mm
 Standard @BBL H2D"; Bambu ABS, Generic ASA, Bambu PLA Basic, Generic PETG HF, Bambu TPU 95A HF):
 the G-code step against OrcaSlicer slicing again with the values the step applied.
 
@@ -285,6 +284,6 @@ known gap with OrcaSlicer: a wall piece that the stock cooling slowdown held bel
 speed loses the trace of the overhang (ABS PTFE tube holder, layers 2-3: OrcaSlicer 45-47 mm/s,
 the G-code step 55; same layer times).
 
-In OrcaSlicer itself (Docker, the plugin in the process's pipeline) the test cube comes out at
+In OrcaSlicer itself (Docker, version 0.1 in the process's pipeline) the test cube comes out at
 65 mm/s, accelerations 4000, outer spread 0.4 %, header time 23 min 7 s against 23 min 11 s of a
 slice with the picked values.
