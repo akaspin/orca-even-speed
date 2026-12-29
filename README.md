@@ -87,7 +87,7 @@ stops the plugin and leaves the G-code as sliced.
 
 There is no time limit by default: the walls get the speed that makes them even. A limit can be
 set in the settings; it is checked on the result: if the applied settings make the print longer
-than the limit allows, the top surfaces go faster first, then stay as sliced; then the wall speed goes up in steps of 5 mm/s until it fits; if no wall speed fits, the
+than the limit allows, the first layer stays as sliced and the top surfaces go faster first, then stay as sliced; then the wall speed goes up in steps of 5 mm/s until it fits; if no wall speed fits, the
 accelerations stay as sliced and the walls are tried again; if that does not fit either, the
 G-code stays as sliced and the summary says how much time the settings would add.
 
@@ -110,7 +110,16 @@ Top surfaces get their own speed, for any material: the highest one, not above t
 speed along their lines stays even. The lines next to a hole are shorter and never reach a high set
 speed, so they leave a stripe across the part as wide as the hole. ABS and ASA also get the top surface
 acceleration of the outer wall rule below; for other materials it stays as set. Narrow tops (no line of 10 mm)
-and the first layer stay as sliced.
+stay as sliced.
+
+The first layer is slow for the sake of the bed, so it says nothing about the speed of the rest and the pick leaves
+it out; the same goes for the layers of "Number of slow layers" and, with parts printed one after another, for the
+first layer of every part. The first layer itself is evened too: its surface and wall speeds go down, not below 30 mm/s,
+until its lines run evenly. They never go up, and its acceleration stays.
+
+A part with its own wall speed for a range of heights keeps it: the plugin reads it from the G-code, picks the speed of
+the rest without it and lowers it only where it is above the picked one. In the G-code such a range cannot be told from
+the cooling slowdown where its layers are as short as the minimum layer time.
 
 For every material the overhang speeds come down to the wall speed: the slicer uses them in place of the wall
 speed, even when they are faster. Pieces of wall wholly over air, which the slicer prints at the
@@ -121,7 +130,7 @@ ABS and ASA get the wall speed and the outer wall acceleration picked together: 
 acceleration at which the wall flow changes no faster than the "Max flow change" setting
 (300 mm³/s² by default), and the highest speed at which, at that acceleration, the wall stays
 even, does not spend more than a fifth of its length speeding up and slowing down, and no layer
-gets short enough for the cooling slowdown. Both walls get it; the speed may go up as well. Plus:
+but the odd one at a thin tip gets short enough for the cooling slowdown. Both walls get it; the speed may go up as well. Plus:
 
 - `slow_down_layer_time` comes down to 5 s where it slows walls, so that only tiny layers are slowed down;
 - `fan_max_speed` = `fan_min_speed` where the fan changes with height;
@@ -167,8 +176,8 @@ File -> Plugins -> Even Speed -> Config, or Configure in the process's Plugin Co
 | Setting | Default | Meaning |
 |---|---|---|
 | Extra print time allowed | no limit | a percent of the sliced time; over it, faster walls, then accelerations as sliced, otherwise nothing is applied |
-| What to change (Advanced) | all | speed, accelerations, cooling (layer time for the slowdown and the fan), top surfaces (their speed and acceleration); an unticked part stays as sliced |
-| Speed spread goal (Advanced) | Auto, 12 % | how even the speed of the outer wall and the top surfaces must be; lower = more even and slower |
+| What to change (Advanced) | all | speed, accelerations, cooling (layer time for the slowdown and the fan), top surfaces (their speed and acceleration), first layer (its speeds, only lower); an unticked part stays as sliced |
+| Speed spread goal (Advanced) | Auto, 12 % | how even the speed of the outer wall, the top surfaces and the first layer must be; lower = more even and slower |
 | Wall speed range (Advanced) | Auto | from 20 mm/s for ABS and ASA, 10 for others, up to what the filament's max volumetric speed allows |
 | Min layer time (Advanced) | Auto | `slow_down_layer_time`: 5 s for ABS/ASA, the filament preset's own for others |
 | Max flow change (Advanced) | Auto, 300 mm³/s² | ABS/ASA only: how fast the outer wall flow may change; sets the outer wall acceleration |

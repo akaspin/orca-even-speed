@@ -291,3 +291,36 @@ def test_a_vase_goes_on_to_the_next_layer_without_a_feedrate():
     assert re.findall(r" F(\d+)", out)[0] == "6000" and " F3000" in out and sum(q.count("F") for q in out.split("CHANGE_LAYER")[3:4]) <= 1
     same, _ = gs.apply(g, old, {})
     assert same == g
+
+
+def _rows(*speeds, grow=0.0):
+    """One row for zones() per layer: the outer wall at that speed, the outline growing by grow a layer."""
+    return {i + 2: ({v: 100.0}, (-grow * i, 0, 20 + grow * i, 20)) for i, v in enumerate(speeds)}
+
+
+@pytest.mark.parametrize("rows, short, want", [
+    (_rows(200, 200, 60, 60, 60, 200), (), {4: 60, 5: 60, 6: 60}),          # a height range
+    (_rows(200, 60, 60, 200), (), {}),                                      # two layers are not one
+    (_rows(200, 61.3, 61.3, 61.3, 200), (), {}),                            # the cooling slowdown gives odd speeds
+    (_rows(200, 60, 60, 60, 60), range(9), {}),                             # as short as the layer time: may be the cooling
+    (_rows(60, 60, 60, 47.1, 60, 60, 60), (5,), {i: 60 for i in range(2, 9)}),      # one cooled layer inside the range
+    (_rows(200, 60, 60, 60, 60, grow=.2), (), {}),                          # leans out: overhang speed
+])
+def test_height_ranges_are_told_from_other_slow_layers(rows, short, want):
+    assert gs.zones(rows, 200.0, 10.0, short) == want
+
+
+@pytest.mark.parametrize("rank, want", [(0, 50), (1, 87.5), (2, 125), (4, 200), (9, 200)])
+def test_speed_climbs_over_the_slow_layers(rank, want):
+    cfg = {"outer_wall_speed": "200", "initial_layer_speed": "50", "slow_down_layers": "4"}
+    assert gs.speed_of(cfg, "outer wall", None, 0, rank) == pytest.approx(want)
+
+
+def test_ranks_start_anew_with_every_part():
+    g = "".join(f"; CHANGE_LAYER\n; Z_HEIGHT: {z}\n" for z in (.2, .4, .6, .2, .4)).splitlines()
+    assert gs.ranks(g) == {1: 0, 2: 1, 3: 2, 4: 0, 5: 1}
+
+
+def test_bridge_acceleration_in_percent_is_of_the_outer_wall():
+    cfg = {"default_acceleration": "8000", "outer_wall_acceleration": "5000", "bridge_acceleration": "50%", "sparse_infill_acceleration": "100%"}
+    assert gs.accel_of(cfg, "bridge") == gs.accel_of(cfg, "internal bridge") == 2500 and gs.accel_of(cfg, "sparse infill") == 8000

@@ -5,7 +5,7 @@
 # name = "Even Speed"
 # description = "Even wall and top surface speed: finds where the speed changes along the part (cooling slowdown, unreachable speed, banding), applies the fitting speeds, accelerations and cooling to the G-code as a slice with them would come out."
 # author = "akaspin"
-# version = "0.2.5"
+# version = "0.2.6"
 # type = "slicing-pipeline"
 # ///
 """Even Speed (slicing pipeline, psGCodePostProcess).
@@ -65,7 +65,8 @@ def _core():
 _DEFAULTS = {"apply_speed": True,         # what may change: wall speed ...
              "apply_accel": True,         # ... accelerations ...
              "apply_cooling": True,       # ... layer time and fan
-             "apply_top": True}           # the top surfaces too (their speed and acceleration)
+             "apply_top": True,           # the top surfaces too (their speed and acceleration)
+             "apply_first": True}         # the first layer too (its speeds, only lower)
 _NUMS = ("max_time_increase", "cv_goal", "speed_min", "speed_max", "min_layer_time", "max_flow_change")
 # Defaults of 0.1.x: a value equal to one of them was never chosen, it becomes Auto.
 _OLD_DEFAULTS = {"max_time_increase": 10.0, "cv_goal": 12.0, "speed_min": 20.0, "speed_max": 300.0,
@@ -124,11 +125,11 @@ _CONFIG_UI = """
   <span class="hint">empty = no limit: the walls get the speed that makes them even. With a limit, walls go faster until the result fits</span></div>
 <details id="adv"><summary>Advanced</summary>
 <div class="row"><label>What to change</label>
-  <span class="checks"><label><input type="checkbox" id="apply_speed"> speed</label><label><input type="checkbox" id="apply_accel"> accelerations</label><label><input type="checkbox" id="apply_cooling"> cooling</label><label><input type="checkbox" id="apply_top"> top surfaces</label></span>
-  <span class="hint">cooling: the layer time for the slowdown and the fan; top surfaces: their speed and acceleration, needs "speed" ticked; an unticked part stays as sliced</span></div>
+  <span class="checks"><label><input type="checkbox" id="apply_speed"> speed</label><label><input type="checkbox" id="apply_accel"> accelerations</label><label><input type="checkbox" id="apply_cooling"> cooling</label><label><input type="checkbox" id="apply_top"> top surfaces</label><label><input type="checkbox" id="apply_first"> first layer</label></span>
+  <span class="hint">cooling: the layer time for the slowdown and the fan; top surfaces: their speed and acceleration, needs "speed" ticked; first layer: its own speeds, only ever lower, needs "speed" too; an unticked part stays as sliced</span></div>
 <div class="row"><label for="cv_goal">Speed spread goal</label>
   <span><input type="number" id="cv_goal" min="1" max="50" step="1" placeholder="Auto (12)"><span class="unit">%</span></span>
-  <span class="hint">how even the speed of the outer wall and the top surfaces must be; lower = more even and slower</span></div>
+  <span class="hint">how even the speed of the outer wall, the top surfaces and the first layer must be; lower = more even and slower</span></div>
 <div class="row"><label for="speed_min">Wall speed range</label>
   <span><input type="number" id="speed_min" min="5" max="500" step="5" placeholder="Auto (20)"> – <input type="number" id="speed_max" min="5" max="1000" step="5" placeholder="Auto"><span class="unit">mm/s</span></span>
   <span class="hint">Auto: from 20 mm/s up to what the filament's max volumetric speed allows</span></div>
@@ -148,7 +149,7 @@ _CONFIG_UI = """
   var OLD = __OLD__;
   var $ = function (id) { return document.getElementById(id); };
   var NUM = ["max_time_increase", "cv_goal", "speed_min", "speed_max", "min_layer_time", "max_flow_change"];
-  var CHK = ["apply_speed", "apply_accel", "apply_cooling", "apply_top"];
+  var CHK = ["apply_speed", "apply_accel", "apply_cooling", "apply_top", "apply_first"];
   var saved = {};
   function read() {
     var c = {};
@@ -166,7 +167,7 @@ _CONFIG_UI = """
     var ro = ctx.readOnly === true;
     CHK.concat(NUM).forEach(function (k) { $(k).disabled = ro; });
     $("min_layer_time").disabled = ro || !$("apply_cooling").checked;
-    $("apply_top").disabled = ro || !$("apply_speed").checked;
+    $("apply_top").disabled = $("apply_first").disabled = ro || !$("apply_speed").checked;
     $("save").disabled = ro || !dirty();
     $("restore").disabled = ro || (ctx.scope === "preset" && !ctx.hasPresetOverride);
   }
@@ -297,7 +298,7 @@ def _clock(s):
 
 
 def _result_line(es, rep):
-    """'walls 85, top 110 mm/s; time 3h02m -> 3h14m' or why nothing changed."""
+    """'walls 85, top 110, first layer 40 mm/s; time 3h02m -> 3h14m' or why nothing changed."""
     tl = rep.get("time_limit") or {}
     if tl.get("applied") is False:
         return f"nothing changed: it would add {tl['over_s'] / 60:.0f} min, over the time limit"
@@ -312,7 +313,8 @@ def _result_line(es, rep):
                              if (f.get("values") or {}).get(key))
         return str(v.get(key) or "")
 
-    parts = [f"{name} {x}" for name, x in (("walls", speeds("outer_wall_speed")), ("top", speeds("top_surface_speed"))) if x]
+    parts = [f"{name} {x}" for name, x in (("walls", speeds("outer_wall_speed")), ("top", speeds("top_surface_speed")),
+                                             ("first layer", speeds("initial_layer_infill_speed"))) if x]
     head = f"{', '.join(parts)} mm/s; " if parts else ""
     return f"{head}time {_clock(rep['time_before_s'])} -> {_clock(rep['time_after_s'])}"
 

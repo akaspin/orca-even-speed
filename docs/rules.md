@@ -152,7 +152,9 @@ the slice:
      cube, slowed to the minimum speed in every other line, held its walls at 20 mm/s. The
      slicer's own layer time runs about
      20 % shorter than the model's: on the 30 mm cube Bambu Studio started slowing layers at
-     a model time of 6.2 s.
+     a model time of 6.2 s. Layers with 1 % of the outer wall or less between them do not hold the
+     rest back, the cooling slowdown takes care of them: one layer at the tips of eight posts, 0.02 %
+     of the wall, held a plate of 20 parts at 25 mm/s and 18.5 hours instead of 55 mm/s and 12.
    - the flow peak stays under 85 % of the filament's max.
 
 The wall speed may go up as well as down. Spread by length, not by piece: the same wall cut
@@ -245,11 +247,38 @@ the speed comes down.
 Only lines of 10 mm and longer count. A narrow rim shows no stripe, and its 1-4 mm lines would pull
 the speed down to 20 mm/s: a spool shield with 28 layers of such rims took 7 minutes longer of 120. A
 part with narrow rims only keeps its top surfaces as sliced. On 14 slices of real parts the rule adds 0 to 2 %
-of the print time. The first layer keeps its own speeds.
+of the print time.
 
 What it does not change: the slicer prints the pieces on the two sides of a hole one after the other,
 so along the line that touches the hole the neighbours are laid 13-16 s apart instead of 0.3 s. That
 is the order of the lines, not their speed.
+
+## First layer {#first-layer}
+
+The first layer has speeds of its own: "Initial layer infill" for the surface, "Initial layer" for the rest, and a slow
+acceleration for the sake of the bed. At 500 mm/s2 a line needs 11 mm to reach 105 mm/s and as much to brake, so
+the surface is never even at the stock speed. The rule is the one of the top surfaces: the highest speed at which the
+spread along the lines of 10 mm and longer is within 12 % and at most 20 % of the length is spent speeding up or slowing
+down. Two differences: the speeds only go down, never below 30 mm/s, and the acceleration is not touched, a first layer
+that does not stick is worse than a stripe.
+
+| Plate 80 x 60 mm with a 20 mm hole, H2D "0.20mm Standard" | Surface speed | Spread | Whole print |
+|---|---|---|---|
+| Bambu ABS, as sliced / picked | 105 / 40 mm/s | 32 / 11 % | +1.8 min of 38 |
+| Bambu PLA Basic, as sliced / picked | 105 / 40 mm/s | 32 / 11 % | +1.7 min of 24 |
+
+Calculated from the G-code, not measured on prints.
+
+The first layer never counts for the speeds of the rest. Nor do the layers of "Number of slow layers", on which the
+slicer climbs from the first layer's speed to the full one: they climb to the new speed instead. With parts printed one
+after another every part has its own first layer.
+
+## Speeds of a height range {#height-range}
+
+A height range modifier can give a part another wall speed between two heights. The G-code does not name it; the plugin
+takes a layer for one when 60 % of its outer wall runs at one whole speed that is not the wall speed, on three layers in
+a row or more, and the layer is not short enough for the cooling slowdown to have set it. A slower range stays out of the
+pick and keeps its speed; a faster one comes down to the picked speed.
 
 ## Accelerations for ABS {#abs-accelerations}
 

@@ -519,3 +519,59 @@ def test_the_top_surface_does_not_move_the_walls(ft):
         a, b = es.settle(g, tune=es.Tune(top=False))[1]["values"], es.settle(g)[1]["values"]
         assert {k: v for k, v in b.items() if not k.startswith("top_")} == a
         assert not es.settle(es.settle(g)[0])[1]["values"]
+
+
+# ---- the first layer: no yardstick for the rest, and evened on its own
+
+def _first(gcode, kind="surface"):
+    """The top surface test plate with that surface on the first layer."""
+    g = gcode.replace("; FEATURE: Top surface", "; FEATURE: Bottom surface")
+    head, *layers = g.split("; CHANGE_LAYER")
+    last, cfg = layers[-1].split("; CONFIG_BLOCK_START")
+    i = last.index("; FEATURE: Bottom surface")
+    layers[0] += last[i:]
+    layers[-1] = last[:i] + "; CONFIG_BLOCK_START\n; initial_layer_speed = 50\n; initial_layer_infill_speed = 105\n; initial_layer_acceleration = 500" + cfg
+    return "; CHANGE_LAYER".join([head] + layers)
+
+
+def test_first_layer_surface_is_evened_by_speed_alone():
+    g = _first(_top_gcode(speed=105, accel=500))
+    out, rep = es.settle(g)
+    v = rep["values"]
+    assert es.FIRST_MIN <= float(v["initial_layer_infill_speed"]) < 105 and "initial_layer_acceleration" not in v
+    f = [s.v_target for s in gk.parse_segments(out, es.parse_config(out)) if s.feature == "Bottom surface" and s.e > 0]
+    assert max(f) == pytest.approx(float(v["initial_layer_infill_speed"]))
+    assert not es.settle(out)[1]["values"]
+
+
+def test_first_layer_does_not_move_the_rest_and_can_be_switched_off():
+    g = _first(_top_gcode(speed=105, accel=500))
+    a, b = es.settle(g)[1]["values"], es.settle(g, tune=es.Tune(first=False))[1]["values"]
+    assert {k: v for k, v in a.items() if not k.startswith("initial_")} == b and a != b
+
+
+def test_first_layer_of_every_part_printed_one_after_another():
+    class S:
+        def __init__(s, layer, z):
+            s.layer, s.z, s.e, s.feature = layer, z, 1, "Outer wall"
+    assert es._beds([S(2, .2), S(3, .4), S(4, .6), S(5, .2), S(6, .4)]) == {2, 5}
+
+
+def test_a_layer_at_the_tip_does_not_hold_the_whole_part(monkeypatch):
+    """One short layer (its time crosses the floor between 25 and 30 mm/s) in 60 tall ones."""
+    def ring(la, side):
+        out = []
+        for a, b, c, d in ((0, 0, 1, 0), (1, 0, 1, 1), (1, 1, 0, 1), (0, 1, 0, 0)):
+            out.append(gk.Seg(c * side, d * side, .2 * la, la, "Outer wall", side, side * .03, 60.0, 2000.0, (c - a, d - b, 0),
+                              x0=a * side, y0=b * side, z0=.2 * la))
+        return out
+    segs = [s for la in range(2, 62) for s in ring(la, 100)] + ring(62, 44)
+    cfg = {"default_acceleration": "4000", "filament_max_volumetric_speed": ["20"], "filament_diameter": ["1.75"]}
+    gk.plan(segs, cfg)
+    for x in segs:
+        x.flow = .072 * x.v_peak
+    lts = {la: sum(s.seg_time for s in segs if s.layer == la) for la in range(2, 63)}
+    pick = lambda: es._joint_for(segs, [], lts, cfg, 100.0, 300.0, 6.5)["speed"]
+    free = pick()
+    monkeypatch.setattr(es, "LAYER_SHARE", 0.0)
+    assert pick() == 25 and free >= 50
