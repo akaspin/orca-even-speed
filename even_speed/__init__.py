@@ -3,16 +3,16 @@
 #
 # [tool.orcaslicer.plugin]
 # name = "Even Speed"
-# description = "Even wall speed: finds where the wall speed changes along the part (cooling slowdown, unreachable speed, banding), applies the fitting wall speed, accelerations and cooling to the G-code as a slice with them would come out."
+# description = "Even wall and top surface speed: finds where the speed changes along the part (cooling slowdown, unreachable speed, banding), applies the fitting speeds, accelerations and cooling to the G-code as a slice with them would come out."
 # author = "akaspin"
-# version = "0.2.4"
+# version = "0.2.5"
 # type = "slicing-pipeline"
 # ///
 """Even Speed (slicing pipeline, psGCodePostProcess).
 
 Rebuilds the actual speed (Actual Speed) with a motion-planner model, measures the spread of the
-wall speed and applies the fitting settings to the G-code itself, for each filament of the plate
-by its own rules: wall speeds, accelerations, the cooling slowdown and the fan redone as Orca would
+wall and top surface speed and applies the fitting settings to the G-code itself, for each filament
+of the plate by its own rules: wall and top surface speeds, accelerations, the cooling slowdown and the fan redone as Orca would
 slice them, the pick repeated on the result until it holds - the same G-code as slicing with those
 settings, without the second slice. Everything is Auto by default and there is no time limit; the
 settings page can set a limit and override the Auto values. A panel under the 3D view shows the
@@ -64,7 +64,8 @@ def _core():
 # Stored settings: a key that is absent (or empty) is Auto - the core picks it for each filament.
 _DEFAULTS = {"apply_speed": True,         # what may change: wall speed ...
              "apply_accel": True,         # ... accelerations ...
-             "apply_cooling": True}       # ... layer time and fan
+             "apply_cooling": True,       # ... layer time and fan
+             "apply_top": True}           # the top surfaces too (their speed and acceleration)
 _NUMS = ("max_time_increase", "cv_goal", "speed_min", "speed_max", "min_layer_time", "max_flow_change")
 # Defaults of 0.1.x: a value equal to one of them was never chosen, it becomes Auto.
 _OLD_DEFAULTS = {"max_time_increase": 10.0, "cv_goal": 12.0, "speed_min": 20.0, "speed_max": 300.0,
@@ -123,11 +124,11 @@ _CONFIG_UI = """
   <span class="hint">empty = no limit: the walls get the speed that makes them even. With a limit, walls go faster until the result fits</span></div>
 <details id="adv"><summary>Advanced</summary>
 <div class="row"><label>What to change</label>
-  <span class="checks"><label><input type="checkbox" id="apply_speed"> wall speed</label><label><input type="checkbox" id="apply_accel"> accelerations</label><label><input type="checkbox" id="apply_cooling"> cooling</label></span>
-  <span class="hint">cooling: the layer time for the slowdown and the fan; an unticked part stays as sliced</span></div>
+  <span class="checks"><label><input type="checkbox" id="apply_speed"> speed</label><label><input type="checkbox" id="apply_accel"> accelerations</label><label><input type="checkbox" id="apply_cooling"> cooling</label><label><input type="checkbox" id="apply_top"> top surfaces</label></span>
+  <span class="hint">cooling: the layer time for the slowdown and the fan; top surfaces: their speed and acceleration, needs "speed" ticked; an unticked part stays as sliced</span></div>
 <div class="row"><label for="cv_goal">Speed spread goal</label>
   <span><input type="number" id="cv_goal" min="1" max="50" step="1" placeholder="Auto (12)"><span class="unit">%</span></span>
-  <span class="hint">how even the outer wall speed must be; lower = more even and slower</span></div>
+  <span class="hint">how even the speed of the outer wall and the top surfaces must be; lower = more even and slower</span></div>
 <div class="row"><label for="speed_min">Wall speed range</label>
   <span><input type="number" id="speed_min" min="5" max="500" step="5" placeholder="Auto (20)"> – <input type="number" id="speed_max" min="5" max="1000" step="5" placeholder="Auto"><span class="unit">mm/s</span></span>
   <span class="hint">Auto: from 20 mm/s up to what the filament's max volumetric speed allows</span></div>
@@ -147,7 +148,7 @@ _CONFIG_UI = """
   var OLD = __OLD__;
   var $ = function (id) { return document.getElementById(id); };
   var NUM = ["max_time_increase", "cv_goal", "speed_min", "speed_max", "min_layer_time", "max_flow_change"];
-  var CHK = ["apply_speed", "apply_accel", "apply_cooling"];
+  var CHK = ["apply_speed", "apply_accel", "apply_cooling", "apply_top"];
   var saved = {};
   function read() {
     var c = {};
@@ -165,6 +166,7 @@ _CONFIG_UI = """
     var ro = ctx.readOnly === true;
     CHK.concat(NUM).forEach(function (k) { $(k).disabled = ro; });
     $("min_layer_time").disabled = ro || !$("apply_cooling").checked;
+    $("apply_top").disabled = ro || !$("apply_speed").checked;
     $("save").disabled = ro || !dirty();
     $("restore").disabled = ro || (ctx.scope === "preset" && !ctx.hasPresetOverride);
   }
@@ -295,23 +297,23 @@ def _clock(s):
 
 
 def _result_line(es, rep):
-    """'walls 85 mm/s; time 3h02m -> 3h14m' or why nothing changed."""
+    """'walls 85, top 110 mm/s; time 3h02m -> 3h14m' or why nothing changed."""
     tl = rep.get("time_limit") or {}
     if tl.get("applied") is False:
         return f"nothing changed: it would add {tl['over_s'] / 60:.0f} min, over the time limit"
     v = rep.get("values") or {}
     if not v:
-        return "nothing to change, the walls are even"
-    walls = []
+        return "nothing to change, the speed is even"
     fil = rep.get("filaments")
-    if fil:
-        for n, f in sorted(fil.items()):
-            w = (f.get("values") or {}).get("outer_wall_speed")
-            if w:
-                walls.append(f"filament {n} {w}")
-    elif v.get("outer_wall_speed"):
-        walls.append(str(v["outer_wall_speed"]))
-    head = f"walls {', '.join(walls)} mm/s; " if walls else ""
+
+    def speeds(key):
+        if fil:
+            return ", ".join(f"filament {n} {f['values'][key]}" for n, f in sorted(fil.items())
+                             if (f.get("values") or {}).get(key))
+        return str(v.get(key) or "")
+
+    parts = [f"{name} {x}" for name, x in (("walls", speeds("outer_wall_speed")), ("top", speeds("top_surface_speed"))) if x]
+    head = f"{', '.join(parts)} mm/s; " if parts else ""
     return f"{head}time {_clock(rep['time_before_s'])} -> {_clock(rep['time_after_s'])}"
 
 

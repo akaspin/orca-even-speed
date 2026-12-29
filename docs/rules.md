@@ -220,6 +220,37 @@ What the slice cannot tell: how fast a change of flow the filament takes on this
 a mark on the wall. The H2D calibrates pressure advance itself; the G-code carries 0.02 for every
 filament. 300 mm³/s² is a starting point, not a measurement: a test print settles it.
 
+## Top surfaces {#top-surfaces}
+
+A top surface line runs from edge to edge. Next to a hole it is cut in two, and a short line does not
+reach a high set speed. With "0.20mm Standard" (H2D: 200 mm/s, 2000 mm/s²) speeding up takes 10 mm at each end, so
+the lines beside a hole run slower than their neighbours along their whole length: a stripe across the part,
+as wide as the hole, with sharp borders. Measured on an 80 x 60 mm plate with a 20 mm hole, Bambu ABS,
+OrcaSlicer 2.5.5, by the average speed of the strips of lines:
+
+| Top surface speed / acceleration | Beside the hole / next to it | Step | Top layer |
+|---|---|---|---|
+| 200 / 2000 (as sliced) | 130 / 163 mm/s | 21 % | 86 s |
+| 200 / 4000 | 159 / 181 mm/s | 12 % | 72 s |
+| 100 / 2000 | 90 / 95 mm/s | 6 % | 129 s |
+| 115 / 4000 (picked) | 107 / 112 mm/s | 4 % | 108 s |
+
+The rule: the highest speed, in steps of 5 and never above the set one, at which the speed along the
+lines is even (spread by length within the goal, 12 %) and at most 20 % of their length is spent
+speeding up or slowing down. The spread is taken over every point of the line, not over the peaks: a
+long line peaks at the set speed and still runs a third of its length below it. ABS and ASA get the
+acceleration of the flow change limit, like the outer wall; for other materials it stays as set and only
+the speed comes down.
+
+Only lines of 10 mm and longer count. A narrow rim shows no stripe, and its 1-4 mm lines would pull
+the speed down to 20 mm/s: a spool shield with 28 layers of such rims took 7 minutes longer of 120. A
+part with narrow rims only keeps its top surfaces as sliced. On 14 slices of real parts the rule adds 0 to 2 %
+of the print time. The first layer keeps its own speeds.
+
+What it does not change: the slicer prints the pieces on the two sides of a hole one after the other,
+so along the line that touches the hole the neighbours are laid 13-16 s apart instead of 0.3 s. That
+is the order of the lines, not their speed.
+
 ## Accelerations for ABS {#abs-accelerations}
 
 - `default_acceleration` no higher than 4000 (H2D Standard: 8000). It covers most moves in the G-code,

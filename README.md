@@ -1,6 +1,6 @@
 # Even Speed
 
-An OrcaSlicer plugin against banding on walls.
+An OrcaSlicer plugin against banding on walls and stripes on top surfaces.
 
 Bands on a wall come from the speed changing along it. The set wall speed is often higher than
 what the printer reaches on short segments: it speeds up on a straight, brakes at every corner
@@ -87,7 +87,7 @@ stops the plugin and leaves the G-code as sliced.
 
 There is no time limit by default: the walls get the speed that makes them even. A limit can be
 set in the settings; it is checked on the result: if the applied settings make the print longer
-than the limit allows, the wall speed goes up in steps of 5 mm/s until it fits; if no wall speed fits, the
+than the limit allows, the top surfaces go faster first, then stay as sliced; then the wall speed goes up in steps of 5 mm/s until it fits; if no wall speed fits, the
 accelerations stay as sliced and the walls are tried again; if that does not fit either, the
 G-code stays as sliced and the summary says how much time the settings would add.
 
@@ -105,6 +105,12 @@ For any material but ABS and ASA: one speed for the outer and inner walls, no hi
 - the speed at which the wall flow stays under 85 % of the filament's max volumetric speed;
 - the speed the cooling slowdown already takes the walls to, so it stops changing them with
   height.
+
+Top surfaces get their own speed, for any material: the highest one, not above the set one, at which the
+speed along their lines stays even. The lines next to a hole are shorter and never reach a high set
+speed, so they leave a stripe across the part as wide as the hole. ABS and ASA also get the top surface
+acceleration of the outer wall rule below; for other materials it stays as set. Narrow tops (no line of 10 mm)
+and the first layer stay as sliced.
 
 For every material the overhang speeds come down to the wall speed: the slicer uses them in place of the wall
 speed, even when they are faster. Pieces of wall wholly over air, which the slicer prints at the
@@ -161,8 +167,8 @@ File -> Plugins -> Even Speed -> Config, or Configure in the process's Plugin Co
 | Setting | Default | Meaning |
 |---|---|---|
 | Extra print time allowed | no limit | a percent of the sliced time; over it, faster walls, then accelerations as sliced, otherwise nothing is applied |
-| What to change (Advanced) | all three | wall speed, accelerations, cooling (layer time for the slowdown and the fan); an unticked part stays as sliced |
-| Speed spread goal (Advanced) | Auto, 12 % | how even the outer wall speed must be; lower = more even and slower |
+| What to change (Advanced) | all | speed, accelerations, cooling (layer time for the slowdown and the fan), top surfaces (their speed and acceleration); an unticked part stays as sliced |
+| Speed spread goal (Advanced) | Auto, 12 % | how even the speed of the outer wall and the top surfaces must be; lower = more even and slower |
 | Wall speed range (Advanced) | Auto | from 20 mm/s for ABS and ASA, 10 for others, up to what the filament's max volumetric speed allows |
 | Min layer time (Advanced) | Auto | `slow_down_layer_time`: 5 s for ABS/ASA, the filament preset's own for others |
 | Max flow change (Advanced) | Auto, 300 mm³/s² | ABS/ASA only: how fast the outer wall flow may change; sets the outer wall acceleration |

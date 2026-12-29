@@ -441,3 +441,81 @@ def test_a_scarf_seam_does_not_thin_the_wall():
     scarf = [_line(1.5, k / 10, 1 + k / 50, 1 + (k + 1) / 50) for k in range(1, 10)] + [_line(1.5, 1 - k / 10) for k in range(1, 10)]
     assert abs(es._mm3_per_mm(wall) - 0.072) < 1e-9 and abs(es._mm3_per_mm(wall + scarf) - 0.072) < 1e-9
     assert abs(es._mm3_per_mm([_line(3, 1.0, 1, 1.01)] * 20) - 0.072) < 1e-9               # a vase: every line climbs
+
+
+# ---- top surfaces: the lines next to a hole are shorter and run slower than their neighbours
+
+def _top_gcode(ft="ABS", hole=True, width=60.0, speed=200, accel=2000):
+    """Walls and, on the last layer, a top surface of straight lines `width` long; hole: the middle third cut in two."""
+    g = make_gcode(ft=ft).split("; CONFIG_BLOCK_START")
+    top = ["; FEATURE: Top surface", f"M204 S{accel}"]
+    n = 90
+    third = range(n // 3, 2 * n // 3) if hole else range(0)
+    lines = [(0, width, i) for i in range(n) if i not in third]
+    lines += [(0, width / 3, i) for i in third] + [(2 * width / 3, width, i) for i in third]    # one side, then the other
+    for a, b, i in lines:
+        y = 100 + 0.42 * i
+        top += [f"G1 X{100 + a:.3f} Y{y:.3f} F30000", f"G1 F{60 * speed}", f"G1 X{100 + b:.3f} Y{y:.3f} E{0.03 * (b - a):.4f}"]
+    cfg = f"; CONFIG_BLOCK_START\n; top_surface_speed = {speed},{speed}\n; top_surface_acceleration = {accel},{accel}"
+    return g[0] + "\n".join(top) + "\n" + cfg + g[1]
+
+
+def _line_speeds(gcode):
+    segs = gk.compute_kinematics(gcode, es.parse_config(gcode))["segments"]
+    return [s.length / s.seg_time for s in segs if s.feature == "Top surface" and s.e > 0]
+
+
+def test_top_surface_lines_next_to_a_hole_run_as_fast_as_the_others():
+    g = _top_gcode()
+    out, rep = es.settle(g)
+    v = float(rep["values"]["top_surface_speed"])
+    assert 60 <= v < 200 and float(rep["values"]["top_surface_acceleration"]) == 4000
+    was, now = _line_speeds(g), _line_speeds(out)
+    assert 1 - min(was) / max(was) > 0.25 and 1 - min(now) / max(now) < 0.12
+    assert es._num(es.parse_config(out), "top_surface_speed") == v
+    assert not es.settle(out)[1]["values"]                     # holds on its own result
+
+
+def test_top_surface_of_other_materials_keeps_its_acceleration():
+    v = es.settle(_top_gcode(ft="PLA"))[1]["values"]
+    assert float(v["top_surface_speed"]) < 200 and "top_surface_acceleration" not in v
+
+
+def test_top_surface_never_gets_faster_than_set():
+    v = es.settle(_top_gcode(speed=40))[1]["values"]
+    assert "top_surface_speed" not in v
+
+
+@pytest.mark.parametrize("tune", [es.Tune(top=False), es.Tune(apply=("accel", "cooling"))])
+def test_top_surface_left_alone_when_unticked(tune):
+    assert not [k for k in es.settle(_top_gcode(), tune=tune)[1]["values"] if k.startswith("top_")]
+
+
+def test_narrow_tops_stay_as_sliced():
+    assert not [k for k in es.settle(_top_gcode(hole=False, width=6))[1]["values"] if k.startswith("top_")]
+
+
+def test_time_limit_gives_up_the_top_surface_before_the_walls():
+    g = _top_gcode(ft="PLA")            # the acceleration stays, so a slower top surface costs time
+    walls = es.settle(g, tune=es.Tune(top=False))[1]
+    both = es.settle(g)[1]
+    assert both["time_after_s"] > walls["time_after_s"] + 1
+    for share in (0.02, 0.5):
+        t = walls["time_after_s"] + share * (both["time_after_s"] - walls["time_after_s"])
+        lim = t / walls["time_before_s"] - 1
+        rep = es.settle(g, tune=es.Tune(max_time_increase=lim))[1]
+        alone = es.settle(g, tune=es.Tune(max_time_increase=lim, top=False))[1]["values"]       # the limit steers the wall pick too
+        assert rep["time_after_s"] <= t + 0.01
+        assert float(rep["values"]["outer_wall_speed"]) <= float(alone["outer_wall_speed"])      # not raised for the top's sake
+        assert float(rep["values"].get("top_surface_speed", 200)) > float(both["values"]["top_surface_speed"])
+
+
+@pytest.mark.parametrize("ft", ["ABS", "PLA"])
+def test_the_top_surface_does_not_move_the_walls(ft):
+    """A short last layer: with a slower top surface it is no longer short at any wall speed, and the
+    layer floor held the walls of the whole part down for it (45 -> 35 mm/s in the plugin sweep)."""
+    for n in (4, 12):
+        g = _top_gcode(ft=ft, width=12.0 * n / 4)
+        a, b = es.settle(g, tune=es.Tune(top=False))[1]["values"], es.settle(g)[1]["values"]
+        assert {k: v for k, v in b.items() if not k.startswith("top_")} == a
+        assert not es.settle(es.settle(g)[0])[1]["values"]
