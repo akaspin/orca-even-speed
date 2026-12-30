@@ -347,3 +347,21 @@ the G-code step 55; same layer times).
 In OrcaSlicer itself (Docker, version 0.1 in the process's pipeline) the test cube comes out at
 65 mm/s, accelerations 4000, outer spread 0.4 %, header time 23 min 7 s against 23 min 11 s of a
 slice with the picked values.
+
+## What is left out: insides and marks {#insides}
+
+Even Speed can leave walls and top surfaces out of the pick, by itself (Skip potentially inside details) or where they are
+marked with a filament ([README](../README.md#marking-places-with-a-filament)). The rules are the same for both:
+
+- **A line left out is neither measured nor slowed.** It prints at the sliced speed, or at the new wall speed if that is
+  higher, with the sliced acceleration. The cooling slowdown still counts its time.
+- **What backs a visible wall is not left out.** An inner wall whose loop comes within the set number of walls (plus half a line)
+  of a visible outer wall is evened together with it: its bumps push the outer one out.
+- **Inside** is an outer wall loop that lies in another loop of the same part on the same layer. A floor is inside if the
+  hole above it goes on for at least 1 mm. The first layer is never inside. The rule knows no purpose: a hole for a bolt is inside as well
+  ([what to even](../README.md#what-to-even-and-what-not)).
+- **A mark** is the shape of the marking filament on the layer, as OrcaSlicer cut it. Every copy of the part on the plate gets it.
+
+Measured in OrcaSlicer 2.5.5 on a 60 x 40 x 12 mm box with a marked pocket (ABS, H2D): the outside at 195 mm/s all around, the
+pocket as sliced, 200 and 259 mm/s; no filament change, 11.3 g as without the mark. Without the plugin the same project has
+about 55 filament changes and takes 21 to 23 g.

@@ -6,7 +6,7 @@
 # name = "Even Speed"
 # description = "Even wall and top surface speed: finds where the speed changes along the part (cooling slowdown, unreachable speed, banding), applies the fitting speeds, accelerations and cooling to the G-code as a slice with them would come out."
 # author = "akaspin"
-# version = "0.2.7"
+# version = "0.2.8"
 # type = "slicing-pipeline"
 # ///
 """Even Speed (slicing pipeline, psGCodePostProcess).
@@ -80,7 +80,8 @@ _DEFAULTS = {"apply_speed": True,         # what may change: wall speed ...
              "apply_accel": True,         # ... accelerations ...
              "apply_cooling": True,       # ... layer time and fan
              "apply_top": True,           # the top surfaces too (their speed and acceleration)
-             "apply_first": True}         # the first layer too (its speeds, only lower)
+             "apply_first": True,         # the first layer too (its speeds, only lower)
+             "skip_inside": False}        # what is inside recesses is not slowed for looks
 _NUMS = ("max_time_increase", "cv_goal", "speed_min", "speed_max", "min_layer_time", "max_flow_change")
 # Defaults of 0.1.x: a value equal to one of them was never chosen, it becomes Auto.
 _OLD_DEFAULTS = {"max_time_increase": 10.0, "cv_goal": 12.0, "speed_min": 20.0, "speed_max": 300.0,
@@ -137,6 +138,9 @@ _CONFIG_UI = """
 <div class="row"><label for="max_time_increase">Extra print time allowed</label>
   <span><input type="number" id="max_time_increase" min="0" max="1000" step="1" placeholder="No limit"><span class="unit">%</span></span>
   <span class="hint">empty = no limit: the walls get the speed that makes them even. With a limit, walls go faster until the result fits</span></div>
+<div class="row"><label for="skip_inside">Skip potentially inside details</label>
+  <span><input type="checkbox" id="skip_inside"></span>
+  <span class="hint">floors and walls inside pockets, holes and boxes are not slowed down to look even. The outside of the part, with the walls that back it, always is. Leave it off when the inside is meant to be seen: a vase, a tray</span></div>
 <details id="adv"><summary>Advanced</summary>
 <div class="row"><label>What to change</label>
   <span class="checks"><label><input type="checkbox" id="apply_speed"> speed</label><label><input type="checkbox" id="apply_accel"> accelerations</label><label><input type="checkbox" id="apply_cooling"> cooling</label><label><input type="checkbox" id="apply_top"> top surfaces</label><label><input type="checkbox" id="apply_first"> first layer</label></span>
@@ -163,11 +167,11 @@ _CONFIG_UI = """
   var OLD = __OLD__;
   var $ = function (id) { return document.getElementById(id); };
   var NUM = ["max_time_increase", "cv_goal", "speed_min", "speed_max", "min_layer_time", "max_flow_change"];
-  var CHK = ["apply_speed", "apply_accel", "apply_cooling", "apply_top", "apply_first"];
+  var CHK = ["apply_speed", "apply_accel", "apply_cooling", "apply_top", "apply_first"], INS = "skip_inside";
   var saved = {};
   function read() {
     var c = {};
-    CHK.forEach(function (k) { c[k] = $(k).checked; });
+    CHK.concat(INS).forEach(function (k) { c[k] = $(k).checked; });
     NUM.forEach(function (k) {
       var v = parseFloat($(k).value);
       if (isFinite(v) && v >= 0) c[k] = v;
@@ -179,7 +183,7 @@ _CONFIG_UI = """
   function refresh() {
     var ctx = window.orca.getContext() || {};
     var ro = ctx.readOnly === true;
-    CHK.concat(NUM).forEach(function (k) { $(k).disabled = ro; });
+    CHK.concat(NUM, INS).forEach(function (k) { $(k).disabled = ro; });
     $("min_layer_time").disabled = ro || !$("apply_cooling").checked;
     $("apply_top").disabled = $("apply_first").disabled = ro || !$("apply_speed").checked;
     $("save").disabled = ro || !dirty();
@@ -191,6 +195,7 @@ _CONFIG_UI = """
     NUM.forEach(function (k) { if (c[k] === OLD[k] || c[k] === "" || c[k] === null) delete c[k]; });
     c = Object.assign({}, DEF, c);
     CHK.forEach(function (k) { $(k).checked = c[k] !== false; });
+    $(INS).checked = c[INS] === true;
     NUM.forEach(function (k) { $(k).value = c[k] === undefined ? "" : c[k]; });
     var custom = NUM.some(function (k) { return k !== "max_time_increase" && c[k] !== undefined; }) ||
                  CHK.some(function (k) { return c[k] === false; });
@@ -198,7 +203,7 @@ _CONFIG_UI = """
     saved = read();
     refresh();
   }
-  CHK.concat(NUM).forEach(function (k) {
+  CHK.concat(NUM, INS).forEach(function (k) {
     $(k).addEventListener("input", refresh);
     $(k).addEventListener("change", refresh);
   });
@@ -347,6 +352,11 @@ class EvenSpeed(orca.slicing.SlicingPipelineCapabilityBase):
         return _CONFIG_UI.replace("__DEFAULTS__", json.dumps(_DEFAULTS)).replace("__OLD__", json.dumps(_OLD_DEFAULTS))
 
     def execute(self, ctx):
+        if ctx.step == orca.slicing.Step.posSlice and ctx.object is not None:
+            try:
+                return self._on_slice(ctx)
+            except Exception as e:                  # no traceback: reading the source asks the user for a permission
+                return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError, f"Even Speed failed: {e!r}")
         if ctx.step != orca.slicing.Step.psGCodePostProcess or not ctx.gcode_path:
             return orca.ExecutionResult.success()
         try:
@@ -356,6 +366,13 @@ class EvenSpeed(orca.slicing.SlicingPipelineCapabilityBase):
             # recoverable: without the plugin the G-code is the slicer's own, nothing half-written
             return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError,
                                                 "Even Speed failed:\n" + traceback.format_exc())
+
+    def _on_slice(self, ctx):
+        """Places marked with a marking filament go back into the part (core/marker_filament.py)."""
+        with _no_bytecode():
+            import marker_filament as mf
+            said = mf.on_slice(orca, ctx, "Even Speed")
+        return orca.ExecutionResult.success(f"Even Speed: {said}" if said else "")
 
     def _on_gcode(self, ctx, cfg):
         es = _core()
@@ -372,8 +389,10 @@ class EvenSpeed(orca.slicing.SlicingPipelineCapabilityBase):
             _PANEL.progress(p, text)
 
         tune = es.Tune.from_config(cfg)
+        import marker_filament as mf
+        marked = {k: m for k, (_, m) in mf.store().items()}
         try:
-            out, rep = es.settle(gcode, tune=tune, progress=progress)
+            out, rep = es.settle(gcode, tune=tune, progress=progress, marked=marked)
         except _Cancelled:
             _PANEL.finish("Even Speed: slicing cancelled, nothing changed")
             return orca.ExecutionResult.skipped("Even Speed: cancelled")
@@ -383,7 +402,7 @@ class EvenSpeed(orca.slicing.SlicingPipelineCapabilityBase):
         line = _result_line(es, rep)
         _PANEL.finish("Even Speed: " + line)
         self._last = line if rep.get("values") else None
-        return orca.ExecutionResult.success(f"Even Speed: {es.settle_summary(rep)}; {time.time() - t0:.1f} s")
+        return orca.ExecutionResult.success(f"Even Speed: {es.settle_summary(rep)}{'; %d marked lines left out' % rep['marked_lines'] if rep.get('marked_lines') else ''}; {time.time() - t0:.1f} s")
 
     def on_lifecycle_event(self, event, context):
         # SlicingJobComplete comes on the UI thread: a notification is safe there (not from the step)

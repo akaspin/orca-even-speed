@@ -180,10 +180,72 @@ File -> Plugins -> Even Speed -> Config, or Configure in the process's Plugin Co
 | Speed spread goal (Advanced) | Auto, 12 % | how even the speed of the outer wall, the top surfaces and the first layer must be; lower = more even and slower |
 | Wall speed range (Advanced) | Auto | from 20 mm/s for ABS and ASA, 10 for others, up to what the filament's max volumetric speed allows |
 | Min layer time (Advanced) | Auto | `slow_down_layer_time`: 5 s for ABS/ASA, the filament preset's own for others |
+| Skip potentially inside details | off | walls and floors inside recesses are not slowed, see below |
 | Max flow change (Advanced) | Auto, 300 mm³/s² | ABS/ASA only: how fast the outer wall flow may change; sets the outer wall acceleration |
 
 The settings are the same for every filament: OrcaSlicer 2.5 keeps no plugin settings in filament
 presets. Settings saved by version 0.1 that equal its defaults turn into Auto.
+
+### Potentially inside details
+
+With this box ticked the plugin finds the inside of recesses by itself: walls and floors of pockets, holes and boxes that have
+the part all around them. They are not slowed for the sake of looks. The outer wall and the inner walls that back it are evened
+as before. The plugin cannot tell the bottom of a pocket from the bottom of a vase, so the box is off by default and holds for the
+whole plate: tick it when nothing inside is seen. For single places mark them with a filament, below. Recesses less than 1 mm deep
+(engraved text) and the first layer do not count.
+
+A 7.7 hour disc with deep pockets: 461 minutes with the box off, 443 with it on, the outside at 85 mm/s in both.
+
+**It takes holes too, also those that something has to fit into.** On the disc below it lets go of every bayonet and bolt hole.
+If the part has such holes, leave the box off and mark the pockets one by one.
+
+## What to even, and what not
+
+Even walls cost time, so decide by what each surface is for:
+
+| Surface | Even it |
+|---|---|
+| The outside that is looked at, walls and tops | yes |
+| Where parts fit together: holes for bolts, bayonets, pins and bearings, threads, slides, faces that bear on something | yes: the fit depends on it |
+| Recesses around those holes, pockets that save plastic, ducts: walls and floors | no: mark them, [below](#marking-places-with-a-filament) |
+
+Example, a disc with 14 bayonet holes, 4 bolt holes and 20 pockets between its ribs: the rim and the 18 holes stay even, the
+pockets are marked.
+
+## Marking places with a filament
+
+Where nobody looks and nothing fits (the inside of a pocket, a duct, the back of a part) you can tell the plugins so, place by
+place. OrcaSlicer 2.5 has no plugin settings for a place on the part, so a copy of the filament stands in for them. It
+works the same in Even Speed and [Even Time](https://github.com/akaspin/orca-even-time).
+
+1. **Copy the filament.** Take the filament the part prints with, save it as a user preset under another name (for
+   example `ABS - unseen`) and write in its **Notes** tab, a line for each plugin to switch off:
+
+       even_speed: off
+       even_time: off
+
+2. **Add it to the project** as one more filament. Give it a colour you see well on the part, and on a printer with two
+   nozzles the same nozzle as the filament of the part.
+3. **Mark the places** with it, either way:
+   - **a modifier**: right click the part, Add Modifier, a box or any other shape around the place, and choose the marking filament for it
+     in the object list. Best for pockets and whole regions, easy to move, and the part keeps its XY size compensation;
+   - **colour painting** (the brush in the toolbar) for faces a box does not fit. OrcaSlicer switches the XY hole and contour
+     compensation off for a painted part.
+4. **Slice.** The plugin has to be in the Slicing Pipeline Plugin list. The preview shows one filament and no filament changes.
+
+The marking filament never prints: right after the part is cut into layers the plugin puts the marked places back into
+it, and OrcaSlicer builds the walls as if nothing had been marked. No filament change, no purging, no seam inside the
+wall. It must not be the filament of a whole part.
+
+| Note | What the plugin does in the marked places |
+|---|---|
+| `even_speed: off` | Even Speed does not slow them down and does not measure them: they print at the speed they were sliced with, or at the new one if that is faster |
+| `even_time: off` | Even Time slows them first, down to 10 mm/s, where a layer is short of time; the tower takes only what is left. Often none is needed |
+
+An inner wall that backs a visible outer wall is evened even inside a mark: its bumps show through.
+
+**Without the plugin such a project prints with real filament changes and a purge tower.** If you remove the plugins
+from the process, take the marks off too. The preview tells: with the plugins working the second filament uses 0 g.
 
 ## Tests
 
