@@ -355,12 +355,16 @@ marked with a filament ([README](../README.md#marking-places-with-a-filament)). 
 
 - **A line left out is neither measured nor slowed.** It prints at the sliced speed, or at the new wall speed if that is
   higher, with the sliced acceleration. The cooling slowdown still counts its time.
-- **What backs a visible wall is not left out.** An inner wall whose loop comes within the set number of walls (plus half a line)
-  of a visible outer wall is evened together with it: its bumps push the outer one out.
+- **What backs a visible wall is not left out.** An inner wall that has a visible outer wall within the set number of walls (plus half
+  a line) is evened together with it: its bumps push the outer one out. For insides a loop goes as a whole; for marks every
+  half millimetre of the line is asked, square to it, on both sides.
 - **Inside** is an outer wall loop that lies in another loop of the same part on the same layer. A floor is inside if the
   hole above it goes on for at least 1 mm. The first layer is never inside. The rule knows no purpose: a hole for a bolt is inside as well
   ([what to even](../README.md#what-to-even-and-what-not)).
 - **A mark** is the shape of the marking filament on the layer, as OrcaSlicer cut it. Every copy of the part on the plate gets it.
+  Where it takes an outer wall, or only the surface of one, it takes the inner walls square behind that spot as well.
+- **A line that a mark takes in part is cut** at the edge of the mark, arcs too: the same path and the same plastic in more
+  moves. Pieces shorter than 1 mm go with their neighbour. A scarf seam is not cut: it is left out only if all of it is marked.
 
 Measured in OrcaSlicer 2.5.5 on a 60 x 40 x 12 mm box with a marked pocket (ABS, H2D): the outside at 195 mm/s all around, the
 pocket as sliced, 200 and 259 mm/s; no filament change, 11.3 g as without the mark. Without the plugin the same project has
