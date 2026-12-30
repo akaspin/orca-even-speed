@@ -1,11 +1,12 @@
 # /// script
 # requires-python = ">=3.12"
+# dependencies = ["numpy"]
 #
 # [tool.orcaslicer.plugin]
 # name = "Even Speed"
 # description = "Even wall and top surface speed: finds where the speed changes along the part (cooling slowdown, unreachable speed, banding), applies the fitting speeds, accelerations and cooling to the G-code as a slice with them would come out."
 # author = "akaspin"
-# version = "0.2.6"
+# version = "0.2.7"
 # type = "slicing-pipeline"
 # ///
 """Even Speed (slicing pipeline, psGCodePostProcess).
@@ -21,9 +22,10 @@ estimated before the plugin), a notification repeats the result after slicing. T
 never changed.
 
 The core (core/even_speed.py, core/gcode_settings.py, core/gcode_kinematics.py,
-core/gcode_time.py) is standard library only.
+core/gcode_time.py, core/np_plan.py) needs numpy only.
 """
 import contextlib
+import gc
 import importlib.util
 import json
 import os
@@ -48,6 +50,18 @@ def _no_bytecode():
         yield
     finally:
         sys.dont_write_bytecode = old
+
+
+@contextlib.contextmanager
+def _no_gc():
+    """No cycle collector: with a million segments alive it walks them all again and again and finds nothing."""
+    on = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if on:
+            gc.enable()
 
 
 def _core():
@@ -336,7 +350,7 @@ class EvenSpeed(orca.slicing.SlicingPipelineCapabilityBase):
         if ctx.step != orca.slicing.Step.psGCodePostProcess or not ctx.gcode_path:
             return orca.ExecutionResult.success()
         try:
-            with _no_bytecode():
+            with _no_bytecode(), _no_gc():
                 return self._on_gcode(ctx, _cfg(self))
         except Exception:
             # recoverable: without the plugin the G-code is the slicer's own, nothing half-written
