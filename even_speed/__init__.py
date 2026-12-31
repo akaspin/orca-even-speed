@@ -6,7 +6,7 @@
 # name = "Even Speed"
 # description = "Even wall and top surface speed: finds where the speed changes along the part (cooling slowdown, unreachable speed, banding), applies the fitting speeds, accelerations and cooling to the G-code as a slice with them would come out."
 # author = "akaspin"
-# version = "0.2.9"
+# version = "0.2.10"
 # type = "slicing-pipeline"
 # ///
 """Even Speed (slicing pipeline, psGCodePostProcess).
@@ -83,7 +83,7 @@ _DEFAULTS = {"apply_speed": True,         # what may change: wall speed ...
              "apply_first": True,         # the first layer too (its speeds, only lower)
              "skip_inside": False}        # what is inside recesses is not slowed for looks
 _NUMS = ("max_time_increase", "cv_goal", "speed_min", "speed_max", "min_layer_time", "max_flow_change")
-# Defaults of 0.1.x: a value equal to one of them was never chosen, it becomes Auto.
+# Defaults of 0.1.x: in settings without a rev a value equal to one of them was never chosen, it becomes Auto.
 _OLD_DEFAULTS = {"max_time_increase": 10.0, "cv_goal": 12.0, "speed_min": 20.0, "speed_max": 300.0,
                  "min_layer_time": 0.0, "max_flow_change": 300.0}
 
@@ -91,8 +91,8 @@ _OLD_DEFAULTS = {"max_time_increase": 10.0, "cv_goal": 12.0, "speed_min": 20.0, 
 def migrate(c: dict) -> dict:
     """0.1.x settings in today's form: the old defaults become Auto, the switches that are gone
     (equalize: on/off is the plugin's place in the process; cooling: always as Orca) are dropped."""
-    out = {k: v for k, v in c.items() if k not in ("equalize", "cooling")}
-    for k, old in _OLD_DEFAULTS.items():
+    out = {k: v for k, v in c.items() if k not in ("equalize", "cooling", "rev")}
+    for k, old in _OLD_DEFAULTS.items() if "rev" not in c else ():
         try:
             if k in out and float(out[k]) == old:
                 del out[k]
@@ -134,6 +134,9 @@ _CONFIG_UI = """
            background: var(--orca-bg, #eee); color: inherit; cursor: pointer; }
   button.main { background: var(--orca-accent, #009688); color: var(--orca-accent-fg, #fff); border-color: transparent; }
   button:disabled { opacity: .45; cursor: default; }
+  input.bad { border-color: #c62828; }
+  #note { margin-right: auto; align-self: center; }
+  #note.bad { color: #c62828; }
 </style>
 <div class="row"><label for="max_time_increase">Extra print time allowed</label>
   <span><input type="number" id="max_time_increase" min="0" max="1000" step="1" placeholder="No limit"><span class="unit">%</span></span>
@@ -159,6 +162,7 @@ _CONFIG_UI = """
   <span class="hint">ABS/ASA only: how fast the outer wall flow may change; sets the outer wall acceleration</span></div>
 </details>
 <div class="bar">
+  <span id="note" class="hint" role="status"></span>
   <button id="restore">Restore defaults</button>
   <button id="save" class="main" disabled>Save</button>
 </div>
@@ -170,7 +174,7 @@ _CONFIG_UI = """
   var CHK = ["apply_speed", "apply_accel", "apply_cooling", "apply_top", "apply_first"], INS = "skip_inside";
   var saved = {};
   function read() {
-    var c = {};
+    var c = {rev: 2};
     CHK.concat(INS).forEach(function (k) { c[k] = $(k).checked; });
     NUM.forEach(function (k) {
       var v = parseFloat($(k).value);
@@ -179,6 +183,34 @@ _CONFIG_UI = """
     if (c.speed_max !== undefined && c.speed_min !== undefined && c.speed_max < c.speed_min) c.speed_max = c.speed_min;
     return c;
   }
+  // A decimal comma: WebKit drops it from a number field, and 0,35 became 35.
+  function comma(e, t) {
+    if (e.target.type !== "number" || t.indexOf(",") < 0) return;
+    e.preventDefault();
+    document.execCommand("insertText", false, t.trim().replace(",", "."));
+  }
+  document.addEventListener("keydown", function (e) { if (!e.metaKey && !e.ctrlKey) comma(e, e.key); });
+  document.addEventListener("paste", function (e) { comma(e, e.clipboardData.getData("text/plain")); });
+  // Save is off for a reason, and the page says which.
+  var justSaved = false;
+  function fault() {
+    var text = "";
+    document.querySelectorAll("input[type=number]").forEach(function (e) {
+      var v = e.validity, own = e.min === "-1" && e.value < 0 && e.value > -1;
+      var bad = !e.disabled && (v.badInput || v.rangeUnderflow || v.rangeOverflow || own);
+      e.classList.toggle("bad", bad);
+      if (bad && !text) text = document.querySelector("label[for=" + (e.id === "speed_max" ? "speed_min" : e.id) + "]").textContent + ": " +
+        (e.min === "-1" ? "-1, or 0" : e.min) + " to " + e.max;
+    });
+    return text;
+  }
+  function note(ro, dirty) {
+    var f = ro ? "" : fault(), n = document.getElementById("note");
+    if (dirty) justSaved = false;
+    n.className = f ? "hint bad" : "hint";
+    n.textContent = ro ? "These settings are read-only" : f || (dirty ? "Not saved yet" : justSaved ? "Saved" : "Nothing changed");
+    document.getElementById("save").disabled = ro || !!f || !dirty;
+  }
   function dirty() { return JSON.stringify(read()) !== JSON.stringify(saved); }
   function refresh() {
     var ctx = window.orca.getContext() || {};
@@ -186,13 +218,13 @@ _CONFIG_UI = """
     CHK.concat(NUM, INS).forEach(function (k) { $(k).disabled = ro; });
     $("min_layer_time").disabled = ro || !$("apply_cooling").checked;
     $("apply_top").disabled = $("apply_first").disabled = ro || !$("apply_speed").checked;
-    $("save").disabled = ro || !dirty();
+    note(ro, dirty());
     $("restore").disabled = ro || (ctx.scope === "preset" && !ctx.hasPresetOverride);
   }
   function show(cfg) {
     var c = Object.assign({}, cfg || {});
     delete c.equalize; delete c.cooling;
-    NUM.forEach(function (k) { if (c[k] === OLD[k] || c[k] === "" || c[k] === null) delete c[k]; });
+    NUM.forEach(function (k) { if (c[k] === OLD[k] && !(c.rev >= 2) || c[k] === "" || c[k] === null) delete c[k]; });
     c = Object.assign({}, DEF, c);
     CHK.forEach(function (k) { $(k).checked = c[k] !== false; });
     $(INS).checked = c[INS] === true;
@@ -207,7 +239,7 @@ _CONFIG_UI = """
     $(k).addEventListener("input", refresh);
     $(k).addEventListener("change", refresh);
   });
-  $("save").addEventListener("click", function () { window.orca.saveConfig(read()); });
+  $("save").addEventListener("click", function () { var c = read(); justSaved = true; window.orca.saveConfig(c); });
   $("restore").addEventListener("click", function () { window.orca.restoreDefaults(); });
   window.orca.onConfig(show);
 </script>
