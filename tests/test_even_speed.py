@@ -575,3 +575,24 @@ def test_a_layer_at_the_tip_does_not_hold_the_whole_part(monkeypatch):
     free = pick()
     monkeypatch.setattr(es, "LAYER_SHARE", 0.0)
     assert pick() == 25 and free >= 50
+
+
+def test_a_little_more_layer_time_does_not_turn_the_walls_around(monkeypatch):
+    """A square column whose layer time at the lowest speed passes the floor, 0.1 s more at a time:
+    all or nothing there took the walls from 100 to 20 mm/s at once."""
+    segs = [gk.Seg(c * 30, d * 30, .2 * la, la, "Outer wall", 30, .9, 60.0, 2000.0, (c - a, d - b, 0), x0=a * 30, y0=b * 30, z0=.2 * la)
+            for la in range(2, 22) for a, b, c, d in ((0, 0, 1, 0), (1, 0, 1, 1), (1, 1, 0, 1), (0, 1, 0, 0))]
+    cfg = {"default_acceleration": "4000", "filament_max_volumetric_speed": ["20"], "filament_diameter": ["1.75"]}
+    gk.plan(segs, cfg)
+    for x in segs:
+        x.flow = .072 * x.v_peak
+    lts = {la: sum(s.seg_time for s in segs if s.layer == la) for la in range(2, 22)}
+
+    def pick(d):
+        return es._joint_for(segs, [], {la: t + d for la, t in lts.items()}, cfg, 100.0, 300.0, 6.5)["speed"]
+    near = [pick(k / 10) for k in range(0, 21)]
+    assert near[0] == pick(9) == 100 and min(near) < 50                  # far from the floor: free; above it: held
+    assert max(a / b for a, b in zip(near, near[1:])) < 2, near
+    monkeypatch.setattr(es, "LAYER_HOLD", 1e-9)
+    hard = [pick(k / 10) for k in range(0, 21)]
+    assert max(a / b for a, b in zip(hard, hard[1:])) == 5

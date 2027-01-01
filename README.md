@@ -112,6 +112,11 @@ speed, so they leave a stripe across the part as wide as the hole. ABS and ASA a
 acceleration of the outer wall rule below; for other materials it stays as set. Narrow tops (no line of 10 mm)
 stay as sliced.
 
+For ABS and ASA the walls also go no faster than keeps the layers a little above the minimum layer time, so that the cooling
+slowdown does not change their speed from layer to layer. A layer too short for that even at the lowest speed is
+left to the slowdown, and one that only just makes it holds the walls in part: on a small part a little more or less
+time in a layer moves the speed a little, not from one end to the other.
+
 The first layer is slow for the sake of the bed, so it says nothing about the speed of the rest and the pick leaves
 it out; the same goes for the layers of "Number of slow layers" and, with parts printed one after another, for the
 first layer of every part. The first layer itself is evened too: its surface and wall speeds go down, not below 30 mm/s,
