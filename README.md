@@ -178,20 +178,28 @@ File -> Plugins -> Even Speed -> Config, or Configure in the process's Plugin Co
 
 ![Settings](docs/img/es-settings.png)
 
-| Setting | Default | Meaning |
+The names in the settings window open the same pictures.
+
+| Setting | Default | What it is |
 |---|---|---|
-| Extra print time allowed | no limit | a percent of the sliced time; over it, faster walls, then accelerations as sliced, otherwise nothing is applied |
-| What to change (Advanced) | all | speed, accelerations, cooling (layer time for the slowdown and the fan), top surfaces (their speed and acceleration), first layer (its speeds, only lower); an unticked part stays as sliced |
-| Speed spread goal (Advanced) | Auto, 12 % | how even the speed of the outer wall, the top surfaces and the first layer must be; lower = more even and slower |
-| Wall speed range (Advanced) | Auto | from 20 mm/s for ABS and ASA, 10 for others, up to what the filament's max volumetric speed allows |
-| Min layer time (Advanced) | Auto | `slow_down_layer_time`: 5 s for ABS/ASA, the filament preset's own for others |
-| Skip potentially inside details | off | walls and floors inside recesses are not slowed, see below |
-| Max flow change (Advanced) | Auto, 300 mm³/s² | ABS/ASA only: how fast the outer wall flow may change; sets the outer wall acceleration |
+| [Extra print time allowed](#extra-print-time-allowed) | no limit | how much longer the print may get |
+| [Skip potentially inside details](#skip-potentially-inside-details) | off | walls and floors inside recesses are not slowed |
+| [What to change](#what-to-change) | all | speed, accelerations, cooling, top surfaces, first layer (Advanced) |
+| [Speed spread goal](#speed-spread-goal) | Auto, 12 % | how even the speed must be (Advanced) |
+| [Wall speed range](#wall-speed-range) | Auto | the lowest and the highest wall speed to pick from (Advanced) |
+| [Min layer time](#min-layer-time) | Auto | from what layer time the cooling slowdown works (Advanced) |
+| [Max flow change](#max-flow-change) | Auto, 300 mm³/s² | ABS and ASA only: how hard the outer wall speeds up and brakes (Advanced) |
 
-The settings are the same for every filament: OrcaSlicer 2.5 keeps no plugin settings in filament
-presets. Settings saved by version 0.1 that equal its defaults turn into Auto.
+The pictures are OrcaSlicer's Actual Speed view of small ABS parts on a Bambu Lab H2D, stock "0.20mm Standard" process: one color = one speed. The minutes are the whole print.
 
-### Potentially inside details
+### Extra print time allowed
+
+A percent of the sliced time; empty = no limit, the walls get the speed that makes them even. Over the limit the top surfaces give way first, then the walls go faster, then the accelerations stay as sliced; if
+nothing fits, nothing is applied. Here 3 % leaves the top as it was and the walls nearly even.
+
+![Extra print time allowed](docs/img/settings/extra-print-time-allowed.png)
+
+### Skip potentially inside details
 
 With this box ticked the plugin finds the inside of recesses by itself: walls and floors of pockets, holes and boxes that have
 the part all around them. They are not slowed for the sake of looks. The outer wall and the inner walls that back it are evened
@@ -203,6 +211,43 @@ A 7.7 hour disc with deep pockets: 461 minutes with the box off, 443 with it on,
 
 **It takes holes too, also those that something has to fit into.** On the disc below it lets go of every bayonet and bolt hole.
 If the part has such holes, leave the box off and mark the pockets one by one.
+
+![Skip potentially inside details](docs/img/settings/skip-potentially-inside-details.png)
+
+### What to change
+
+Speed, accelerations, cooling (the layer time for the slowdown and the fan), top surfaces (their speed and acceleration, only with speed ticked), first layer (its speeds, only lower, only with speed ticked). An unticked part
+stays as sliced.
+
+![What to change](docs/img/settings/what-to-change.png)
+
+### Speed spread goal
+
+How much the speed of the outer wall, the top surfaces and the first layer may vary from one piece of a line to the next. Lower = more even and slower. Auto is 12 %: above it bands begin to show.
+
+![Speed spread goal](docs/img/settings/speed-spread-goal.png)
+
+### Wall speed range
+
+The wall speed is picked between these two. Auto: from 20 mm/s for ABS and ASA, 10 for others, up to what the filament's max volumetric speed allows.
+
+![Wall speed range](docs/img/settings/wall-speed-range.png)
+
+### Min layer time
+
+Layers shorter than this are slowed down for cooling (`slow_down_layer_time`). Auto: 5 s for ABS and ASA, the filament preset's own for others. Higher = the walls are picked slower, so that the slowdown does not change them
+from layer to layer.
+
+![Min layer time](docs/img/settings/min-layer-time.png)
+
+### Max flow change
+
+ABS and ASA only: how fast the flow of the outer wall may change, and with it the outer wall acceleration. Lower = softer corners, longer stretches of speeding up and a slower wall; higher = sharper.
+
+![Max flow change](docs/img/settings/max-flow-change.png)
+
+The settings are the same for every filament: OrcaSlicer 2.5 keeps no plugin settings in filament
+presets. Settings saved by version 0.1 that equal its defaults turn into Auto.
 
 ## What to even, and what not
 

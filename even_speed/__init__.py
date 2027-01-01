@@ -6,7 +6,7 @@
 # name = "Even Speed"
 # description = "Even wall and top surface speed: finds where the speed changes along the part (cooling slowdown, unreachable speed, banding), applies the fitting speeds, accelerations and cooling to the G-code as a slice with them would come out."
 # author = "akaspin"
-# version = "0.2.11"
+# version = "0.2.12"
 # type = "slicing-pipeline"
 # ///
 """Even Speed (slicing pipeline, psGCodePostProcess).
@@ -119,6 +119,12 @@ _CONFIG_UI = """
   .row { display: grid; grid-template-columns: 190px 270px 1fr; align-items: center; gap: 10px;
          padding: 7px 0; border-bottom: 1px solid var(--orca-border, #ddd); }
   label { font-weight: 600; }
+  label.more { cursor: pointer; justify-self: start; border-bottom: 1px dotted var(--orca-muted, #888); }
+  label.more:hover, label.more.open { color: var(--orca-accent, #009688); border-color: currentColor; }
+  label.more:focus-visible { outline: 2px solid var(--orca-accent, #009688); outline-offset: 2px; }
+  .look { padding: 10px 0 14px; border-bottom: 1px solid var(--orca-border, #ddd); }
+  .look img { display: block; width: 100%; max-width: 900px; border-radius: 4px; }
+  .look div { margin-top: 8px; user-select: text; -webkit-user-select: text; }
   .hint { color: var(--orca-muted, #888); font-size: 12px; }
   input[type=number] { width: 96px; padding: 3px 6px; font: inherit; color: inherit;
          background: var(--orca-bg, #fff); border: 1px solid var(--orca-border, #ccc); border-radius: 4px; }
@@ -241,6 +247,29 @@ _CONFIG_UI = """
   });
   $("save").addEventListener("click", function () { var c = read(); justSaved = true; window.orca.saveConfig(c); });
   $("restore").addEventListener("click", function () { window.orca.restoreDefaults(); });
+  // Orca lets no link out of this page, so the name of a setting opens its picture right here.
+  var GUIDE = "github.com/akaspin/orca-even-speed", PICS = "https://raw.githubusercontent.com/akaspin/orca-even-speed/main/docs/img/settings/";
+  document.querySelectorAll(".row > label").forEach(function (name) {
+    var slug = name.textContent.toLowerCase().replace(/ /g, "-");
+    name.className = "more"; name.tabIndex = 0; name.title = "Show what it does";
+    name.setAttribute("role", "button"); name.setAttribute("aria-expanded", "false");
+    function toggle(e) {
+      e.preventDefault();                                        // a click on a name must not switch its tick
+      var was = document.querySelector(".look"), open = name.classList.contains("open");
+      if (was) was.remove();
+      document.querySelectorAll("label.open").forEach(function (n) { n.classList.remove("open"); n.setAttribute("aria-expanded", "false"); });
+      if (open) return;
+      name.classList.add("open"); name.setAttribute("aria-expanded", "true");
+      var box = document.createElement("div"), img = new Image(), text = document.createElement("div");
+      box.className = "look"; text.className = "hint"; img.alt = name.textContent;
+      text.textContent = "All the settings with pictures: " + GUIDE + "#" + slug;
+      img.onerror = function () { img.remove(); text.textContent = "The picture did not load, is there a network? It is at " + GUIDE + "#" + slug; };
+      img.src = PICS + slug + ".png";
+      box.append(img, text); name.parentNode.after(box);
+    }
+    name.addEventListener("click", toggle);
+    name.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") toggle(e); });
+  });
   window.orca.onConfig(show);
 </script>
 """
